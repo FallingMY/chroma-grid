@@ -1,0 +1,97 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web-test-and-build:
+    name: Web Typecheck, Unit Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript strict typecheck
+        run: bun run typecheck
+
+      - name: Run color math & engine unit tests
+        run: bun run test
+
+      - name: Build production Web bundle
+        run: bun run build:web
+
+  go-vet:
+    name: Go Backend Static Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify Go modules & vet
+        run: |
+          go mod download
+          go vet ./...
+
+  desktop-build:
+    name: MyGo Desktop Build (${{ matrix.os }})
+    needs: [web-test-and-build, go-vet]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform: windows-amd64
+          - os: macos-latest
+            platform: darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Verify generated MyGo bindings are up to date
+        run: |
+          bun run generate
+          git diff --exit-code src/mygo.ts
+
+      - name: Build MyGo desktop app
+        run: bun run build
+
+      - name: Upload desktop artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: chromagrid-${{ matrix.platform }}
+          path: build/
+          retention-days: 7

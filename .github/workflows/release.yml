@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag name (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    name: Verify Tests & Static Checks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run test
+      - run: go vet ./...
+
+  build-windows:
+    name: Build Windows Desktop (amd64)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Collect Windows artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Copy-Item build/windows-amd64/ChromaGrid.exe release-assets/ChromaGrid-windows-amd64-portable.exe
+          Get-ChildItem build/windows-amd64/*setup*.exe | Copy-Item -Destination release-assets/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-assets/
+
+  build-macos:
+    name: Build macOS Desktop
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - name: Package macOS artifacts
+        run: |
+          mkdir -p release-assets
+          find build -maxdepth 3 \( -name "*.dmg" -o -name "*.zip" \) -exec cp {} release-assets/ \;
+          if [ -z "$(ls -A release-assets)" ]; then
+            tar -czf release-assets/ChromaGrid-macos.tar.gz -C build .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: release-assets/
+
+  build-web:
+    name: Build Standalone Web Bundle
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run build:web
+      - name: Zip standalone Web dist
+        run: |
+          mkdir -p release-assets
+          (cd dist && zip -r ../release-assets/ChromaGrid-web-static.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: release-assets/
+
+  publish:
+    name: Publish GitHub Release
+    needs: [build-windows, build-macos, build-web]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: all-assets
+        run: sha256sum * > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: all-assets/*
