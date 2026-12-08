@@ -9,36 +9,41 @@ import {
   PanelRightOpen,
   Undo2,
   Redo2,
-  Sparkles,
   Users,
   Star,
   SlidersHorizontal,
   Palette,
   Loader2,
-  HelpCircle,
 } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
-import { getHostBridge } from '@/bridge/hostBridge';
 import { useProjectStore } from '@/store/useProjectStore';
 import { SegmentedControl } from './ui/SegmentedControl';
+import { BrandHubMenu } from './BrandHubMenu';
 
 interface HeaderToolbarProps {
+  onImportImages: () => void;
   onOpenExportModal: () => void;
   onRequestClearAll: () => void;
+  onOpenSettings: () => void;
   onOpenHelp: () => void;
-  pulseHelp?: boolean;
+  onRestartTour: () => void;
+  onOpenAbout: () => void;
+  pulseBrandHub?: boolean;
 }
 
 const BG_PRESET_HEXES = ['#0c0c0c', '#121212', '#7f7f7f', '#efeae2', '#ffffff'] as const;
 
 export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
+  onImportImages,
   onOpenExportModal,
   onRequestClearAll,
+  onOpenSettings,
   onOpenHelp,
-  pulseHelp = false,
+  onRestartTour,
+  onOpenAbout,
+  pulseBrandHub = false,
 }) => {
-  const { locale, t, toggleLocale } = useI18n();
-  const fileInputRef = useRef<HTMLInputElement>(null);
+  const { t } = useI18n();
   const bgPopoverRef = useRef<HTMLDivElement>(null);
   const [bgPopoverOpen, setBgPopoverOpen] = useState(false);
 
@@ -52,8 +57,6 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
   const canUndo = useProjectStore((s) => s.past.length > 0);
   const canRedo = useProjectStore((s) => s.future.length > 0);
 
-  const importFiles = useProjectStore((s) => s.importFiles);
-  const importViaNativePicker = useProjectStore((s) => s.importViaNativePicker);
   const setReferenceMode = useProjectStore((s) => s.setReferenceMode);
   const setMatchMode = useProjectStore((s) => s.setMatchMode);
   const setShowOriginalHold = useProjectStore((s) => s.setShowOriginalHold);
@@ -65,15 +68,6 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
 
   const hasImages = images.length > 0;
   const includedCount = images.filter((i) => i.includedInMatch).length;
-
-  // Synchronous Web file picker check prevents browser user-gesture loss
-  const handleImportClick = () => {
-    if (getHostBridge().capabilities.supportsNativeFilePicker) {
-      void importViaNativePicker();
-    } else {
-      fileInputRef.current?.click();
-    }
-  };
 
   useEffect(() => {
     if (!bgPopoverOpen) return;
@@ -95,38 +89,21 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
 
   return (
     <header className="h-12 shrink-0 px-3 flex items-center justify-between gap-2 bg-[#141414] border-b border-white/[0.08] select-none z-30">
-      {/* Left: Brand, Import, Undo/Redo, Separated Clear */}
+      {/* Left: Brand Hub, Import, Undo/Redo, Separated Clear */}
       <div className="flex items-center gap-2 min-w-0">
-        <div className="flex items-center gap-2 pr-2 border-r border-white/[0.08] shrink-0">
-          <div className="w-6 h-6 rounded-md bg-[#efefef] text-[#111] flex items-center justify-center shadow-sm">
-            <Sparkles className="w-3.5 h-3.5" />
-          </div>
-          <div className="hidden sm:flex flex-col leading-none">
-            <span className="text-[12px] font-semibold tracking-tight text-[#f2f2f2]">
-              ChromaGrid
-            </span>
-            <span className="text-[9px] text-[#969696] font-mono">{t.brandSubtitle}</span>
-          </div>
-        </div>
-
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="image/*"
-          className="hidden"
-          onChange={(e) => {
-            if (e.target.files?.length) {
-              void importFiles(e.target.files);
-            }
-            e.target.value = '';
-          }}
+        <BrandHubMenu
+          pulseHighlight={pulseBrandHub}
+          onImportImages={onImportImages}
+          onOpenSettings={onOpenSettings}
+          onOpenHelp={onOpenHelp}
+          onRestartTour={onRestartTour}
+          onOpenAbout={onOpenAbout}
         />
 
         <button
           type="button"
           disabled={loadingFiles}
-          onClick={handleImportClick}
+          onClick={onImportImages}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[28px] rounded-lg bg-[#222] hover:bg-[#2c2c2c] border border-white/[0.1] text-[11px] font-medium text-[#f0f0f0] whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors"
         >
           {loadingFiles ? (
@@ -388,32 +365,6 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
             <span>{t.header.exportImages}</span>
           </button>
         </div>
-
-        {/* Language Toggle (EN / 中) */}
-        <button
-          type="button"
-          onClick={toggleLocale}
-          aria-label={t.header.langToggleTitle}
-          title={t.header.langToggleTitle}
-          className="px-2 py-1 min-w-[36px] min-h-[28px] flex items-center justify-center rounded-lg bg-[#1c1c1c] hover:bg-[#262626] border border-white/[0.09] font-mono text-[10px] font-semibold text-[#d4d4d4] hover:text-white transition-colors shrink-0"
-        >
-          {locale === 'zh-CN' ? 'EN' : '中'}
-        </button>
-
-        {/* Help & Onboarding Trigger */}
-        <button
-          type="button"
-          aria-label={t.header.helpAria}
-          onClick={onOpenHelp}
-          title={t.header.helpTitle}
-          className={`relative p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg transition-all ${
-            pulseHelp
-              ? 'bg-[#e5a93c]/20 text-[#e5a93c] ring-2 ring-[#e5a93c] shadow-[0_0_16px_rgba(229,169,60,0.45)] animate-pulse'
-              : 'text-[#a6a6a6] hover:text-white hover:bg-white/[0.07]'
-          }`}
-        >
-          <HelpCircle className="w-4 h-4" />
-        </button>
 
         {/* Toggle Inspector */}
         <button

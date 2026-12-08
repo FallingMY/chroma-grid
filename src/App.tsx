@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { isMyGo, onFileDrop } from 'mygo-runtime';
+import { getHostBridge } from '@/bridge/hostBridge';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useI18n } from '@/i18n/useI18n';
 import { HeaderToolbar } from './components/HeaderToolbar';
@@ -15,6 +16,8 @@ import {
   ONBOARDING_STORAGE_KEY,
 } from './components/OnboardingTour';
 import { HelpGuideModal } from './components/HelpGuideModal';
+import { SettingsModal } from './components/SettingsModal';
+import { AboutModal } from './components/AboutModal';
 
 function isInteractiveControl(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -31,10 +34,13 @@ function isInteractiveControl(target: EventTarget | null): boolean {
 
 export const App: React.FC = () => {
   const { t } = useI18n();
+  const globalFileInputRef = useRef<HTMLInputElement>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
-  const [pulseHelp, setPulseHelp] = useState(false);
+  const [pulseBrandHub, setPulseBrandHub] = useState(false);
   const [onboardingMode, setOnboardingMode] = useState<'closed' | 'prompt' | 'tour'>(() => {
     if (typeof window === 'undefined') return 'closed';
     try {
@@ -56,8 +62,18 @@ export const App: React.FC = () => {
   const disposeAllResources = useProjectStore((s) => s.disposeAllResources);
   const loadDemoPack = useProjectStore((s) => s.loadDemoPack);
   const importFiles = useProjectStore((s) => s.importFiles);
+  const importViaNativePicker = useProjectStore((s) => s.importViaNativePicker);
   const importLocalPaths = useProjectStore((s) => s.importLocalPaths);
   const showToast = useProjectStore((s) => s.showToast);
+
+  // Synchronous Web click preserves transient user gesture across all browsers
+  const triggerImportImages = useCallback(() => {
+    if (getHostBridge().capabilities.supportsNativeFilePicker) {
+      void importViaNativePicker();
+    } else {
+      globalFileInputRef.current?.click();
+    }
+  }, [importViaNativePicker]);
 
   // Listen for native OS file drops inside MyGo desktop runtime so dropped images retain real sourcePath
   useEffect(() => {
@@ -97,9 +113,9 @@ export const App: React.FC = () => {
   const handleDeclineTour = () => {
     persistOnboarding('declined');
     setOnboardingMode('closed');
-    setPulseHelp(true);
+    setPulseBrandHub(true);
     showToast(t.toasts.declineHint, 'info');
-    setTimeout(() => setPulseHelp(false), 5000);
+    setTimeout(() => setPulseBrandHub(false), 5000);
   };
 
   const handleFinishTour = () => {
@@ -118,7 +134,16 @@ export const App: React.FC = () => {
   // Global Ctrl/Cmd+V clipboard image paste + deterministic bitmap cleanup on pagehide
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
-      if (exportModalOpen || clearConfirmOpen || helpOpen || onboardingMode !== 'closed') return;
+      if (
+        exportModalOpen ||
+        clearConfirmOpen ||
+        settingsOpen ||
+        aboutOpen ||
+        helpOpen ||
+        onboardingMode !== 'closed'
+      ) {
+        return;
+      }
       if (isInteractiveControl(e.target)) return;
       const dt = e.clipboardData;
       if (!dt) return;
@@ -169,7 +194,16 @@ export const App: React.FC = () => {
       window.removeEventListener('paste', onPaste);
       window.removeEventListener('pagehide', onPageHide);
     };
-  }, [exportModalOpen, clearConfirmOpen, helpOpen, onboardingMode, importFiles, disposeAllResources]);
+  }, [
+    exportModalOpen,
+    clearConfirmOpen,
+    settingsOpen,
+    aboutOpen,
+    helpOpen,
+    onboardingMode,
+    importFiles,
+    disposeAllResources,
+  ]);
 
   // Protect against accidental tab close / reload when images are loaded
   useEffect(() => {
@@ -185,9 +219,41 @@ export const App: React.FC = () => {
   // Global keyboard shortcuts (paused cleanly while any modal or onboarding is open)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (exportModalOpen || clearConfirmOpen || helpOpen || onboardingMode !== 'closed') return;
+      if (
+        exportModalOpen ||
+        clearConfirmOpen ||
+        settingsOpen ||
+        aboutOpen ||
+        helpOpen ||
+        onboardingMode !== 'closed'
+      ) {
+        return;
+      }
       if (isInteractiveControl(e.target)) return;
       const state = useProjectStore.getState();
+
+      // Open Preferences with Ctrl/Cmd + ,
+      if ((e.ctrlKey || e.metaKey) && e.key === ',') {
+        e.preventDefault();
+        setSettingsOpen(true);
+        return;
+      }
+
+      // Open Import picker with Ctrl/Cmd + O
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        triggerImportImages();
+        return;
+      }
+
+      // Open Batch Export modal with Ctrl/Cmd + E
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'e') {
+        if (state.images.some((i) => i.includedInMatch)) {
+          e.preventDefault();
+          setExportModalOpen(true);
+        }
+        return;
+      }
 
       // Open Help & Shortcuts with Shift + ?
       if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -284,21 +350,56 @@ export const App: React.FC = () => {
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('blur', handleBlur);
     };
-  }, [exportModalOpen, clearConfirmOpen, helpOpen, onboardingMode]);
+  }, [
+    exportModalOpen,
+    clearConfirmOpen,
+    settingsOpen,
+    aboutOpen,
+    helpOpen,
+    onboardingMode,
+    triggerImportImages,
+  ]);
 
   const includedImages = images.filter((i) => i.includedInMatch);
   const alphaCount = includedImages.filter((i) => i.hasAlpha).length;
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#0e0e0e] text-[#e8e8e8]">
+      <input
+        ref={globalFileInputRef}
+        type="file"
+        multiple
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          if (e.target.files?.length) {
+            void importFiles(e.target.files, undefined, { source: 'picker' });
+          }
+          e.target.value = '';
+        }}
+      />
+
       <HeaderToolbar
+        onImportImages={triggerImportImages}
         onOpenExportModal={() => setExportModalOpen(true)}
         onRequestClearAll={() => setClearConfirmOpen(true)}
+        onOpenSettings={() => {
+          setPulseBrandHub(false);
+          setSettingsOpen(true);
+        }}
         onOpenHelp={() => {
-          setPulseHelp(false);
+          setPulseBrandHub(false);
           setHelpOpen(true);
         }}
-        pulseHelp={pulseHelp}
+        onRestartTour={() => {
+          setPulseBrandHub(false);
+          void handleRestartTourFromHelp();
+        }}
+        onOpenAbout={() => {
+          setPulseBrandHub(false);
+          setAboutOpen(true);
+        }}
+        pulseBrandHub={pulseBrandHub}
       />
 
       <div className="flex-1 flex min-h-0 overflow-hidden">
@@ -357,6 +458,10 @@ export const App: React.FC = () => {
         onClose={() => setHelpOpen(false)}
         onRestartTour={() => void handleRestartTourFromHelp()}
       />
+
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      <AboutModal open={aboutOpen} onClose={() => setAboutOpen(false)} />
 
       <FloatingStatus
         progress={exportProgress}

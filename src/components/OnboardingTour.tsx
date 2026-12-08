@@ -312,7 +312,7 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                 <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#a8a8a8]" />
                 <span>
                   {t.onboarding.helpHintPre}
-                  <strong className="text-[#dcdcdc]">?</strong>
+                  <strong className="text-[#dcdcdc]">ChromaGrid ▾</strong>
                   {t.onboarding.helpHintMid}
                   <kbd className="px-1 py-0.5 rounded bg-white/[0.08] font-mono text-[10px] text-[#e0e0e0]">
                     Shift + ?

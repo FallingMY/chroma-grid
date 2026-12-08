@@ -150,6 +150,7 @@ interface ProjectStore {
 
   // Canvas & UI
   updateCanvasSettings: (patch: Partial<CanvasSettings>) => void;
+  updateDefaultExportOptions: (patch: Partial<ExportOptions>) => void;
   setShowOriginalHold: (hold: boolean) => void;
   setLayoutMode: (mode: LayoutMode) => void;
   setInspectorOpen: (open: boolean) => void;
@@ -442,6 +443,39 @@ function scheduleRebakeAll(
   });
 }
 
+const PREFS_STORAGE_KEY = 'chromagrid_prefs_v1';
+
+interface StoredPrefs {
+  bgColor?: string;
+  showAlphaChecker?: boolean;
+  exportFormat?: ExportOptions['format'];
+  exportSuffix?: string;
+}
+
+function loadStoredPrefs(): StoredPrefs {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as StoredPrefs;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredPrefs(patch: StoredPrefs): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const next = { ...loadStoredPrefs(), ...patch };
+    window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+const initialPrefs = loadStoredPrefs();
+
 export const useProjectStore = create<ProjectStore>((set, get) => ({
   images: [],
   selectedImageId: null,
@@ -453,12 +487,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   paletteConfig: createDefaultPaletteConfig(),
   globalGrade: createDefaultGlobalGrade(),
   canvasSettings: {
-    bgColor: '#121212',
+    bgColor: initialPrefs.bgColor ?? '#121212',
     layoutMode: 'masonry',
     gridColumns: 3,
     gapPx: 14,
     showOriginalHold: false,
-    showAlphaChecker: true,
+    showAlphaChecker: initialPrefs.showAlphaChecker ?? true,
   },
   inspectorOpen: true,
   inspectorTab: 'stage2',
@@ -471,9 +505,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
   reanalyzingImageId: null,
   lastExportOptions: {
-    format: 'auto',
+    format: initialPrefs.exportFormat ?? 'auto',
     quality: 0.95,
-    suffix: '_synced',
+    suffix: initialPrefs.exportSuffix ?? '_synced',
     destination: getHostBridge().capabilities.canWriteDirectoryDirectly ? 'directory' : 'zip',
   },
   exportProgress: {
@@ -1271,8 +1305,21 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set((s) => ({ renderTick: s.renderTick + 1 }));
   },
 
-  updateCanvasSettings: (patch) =>
-    set((s) => ({ canvasSettings: { ...s.canvasSettings, ...patch } })),
+  updateCanvasSettings: (patch) => {
+    set((s) => ({ canvasSettings: { ...s.canvasSettings, ...patch } }));
+    const toPersist: StoredPrefs = {};
+    if (patch.bgColor !== undefined) toPersist.bgColor = patch.bgColor;
+    if (patch.showAlphaChecker !== undefined) toPersist.showAlphaChecker = patch.showAlphaChecker;
+    if (Object.keys(toPersist).length > 0) saveStoredPrefs(toPersist);
+  },
+
+  updateDefaultExportOptions: (patch) => {
+    set((s) => ({ lastExportOptions: { ...s.lastExportOptions, ...patch } }));
+    const toPersist: StoredPrefs = {};
+    if (patch.format !== undefined) toPersist.exportFormat = patch.format;
+    if (patch.suffix !== undefined) toPersist.exportSuffix = patch.suffix;
+    if (Object.keys(toPersist).length > 0) saveStoredPrefs(toPersist);
+  },
 
   setShowOriginalHold: (hold) =>
     set((s) =>
