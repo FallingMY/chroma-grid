@@ -19,8 +19,9 @@ import (
 // NativeFileBridge exposes native OS file dialogs and direct lossless disk I/O
 // to the React/WebGL2 frontend via auto-generated typed bindings in src/mygo.ts.
 type NativeFileBridge struct {
-	mu  sync.RWMutex
-	win *mygo.Window
+	mu     sync.RWMutex
+	win    *mygo.Window
+	menuCt *menuController
 }
 
 func (b *NativeFileBridge) setWindow(w *mygo.Window) {
@@ -308,13 +309,28 @@ func (b *NativeFileBridge) ExportBatchNative(req NativeBatchExportRequest) (Nati
 	return exportBatchNative(req)
 }
 
+// SyncMenuState synchronizes frontend locale and workspace state into the macOS native menu bar.
+// On Windows and Linux this is a no-op because window menu bars are intentionally disabled.
+func (b *NativeFileBridge) SyncMenuState(state MenuSyncState) {
+	if b.menuCt != nil {
+		b.menuCt.sync(state)
+	}
+}
+
 func main() {
 	bridge := &NativeFileBridge{}
+	bridge.menuCt = newMenuController(bridge)
 	mygo.Bind(bridge)
 
+	// Force dark native window chrome & dialogs to match ChromaGrid's neutral-gray studio palette
+	mygo.Theme.SetSource(mygo.ThemeDark)
+
 	mygo.App.WhenReady(func() {
+		// Install system menu bar strictly on macOS; explicitly disable window menu bar on Windows/Linux
+		bridge.menuCt.initPlatformMenu()
+
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "ChromaGrid — Lossless Multi-Image Color Harmonizer",
+			Title:           "ChromaGrid — Lossless Multi-Image Color Studio",
 			Width:           1440,
 			Height:          900,
 			MinWidth:        960,

@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { isMyGo, onFileDrop } from 'mygo-runtime';
 import { getHostBridge } from '@/bridge/hostBridge';
+import { events as mygoEvents, NativeFileBridge } from '@/mygo';
 import { useProjectStore } from '@/store/useProjectStore';
 import { useI18n } from '@/i18n/useI18n';
+import type { LayoutMode } from '@/types/project';
 import { HeaderToolbar } from './components/HeaderToolbar';
 import { PosterStage } from './components/PosterStage';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -33,7 +35,7 @@ function isInteractiveControl(target: EventTarget | null): boolean {
 }
 
 export const App: React.FC = () => {
-  const { t } = useI18n();
+  const { locale, setLocale, t } = useI18n();
   const globalFileInputRef = useRef<HTMLInputElement>(null);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
@@ -51,7 +53,12 @@ export const App: React.FC = () => {
   });
 
   const images = useProjectStore((s) => s.images);
+  const referenceMode = useProjectStore((s) => s.referenceMode);
+  const matchMode = useProjectStore((s) => s.matchMode);
+  const layoutMode = useProjectStore((s) => s.canvasSettings.layoutMode);
   const inspectorOpen = useProjectStore((s) => s.inspectorOpen);
+  const canUndo = useProjectStore((s) => s.past.length > 0);
+  const canRedo = useProjectStore((s) => s.future.length > 0);
   const exportProgress = useProjectStore((s) => s.exportProgress);
   const importProgress = useProjectStore((s) => s.importProgress);
   const lastExportOptions = useProjectStore((s) => s.lastExportOptions);
@@ -124,12 +131,117 @@ export const App: React.FC = () => {
     showToast(t.toasts.tourCompleted, 'success');
   };
 
-  const handleRestartTourFromHelp = async () => {
+  const handleRestartTourFromHelp = useCallback(async () => {
     if (useProjectStore.getState().images.length === 0) {
       await loadDemoPack();
     }
     setOnboardingMode('tour');
-  };
+  }, [loadDemoPack]);
+
+  // Listen for native macOS application menu bar commands (no-op outside MyGo desktop)
+  useEffect(() => {
+    if (!isMyGo()) return;
+    try {
+      const unsub = mygoEvents.chromagridMenuAction.on(({ action, value }) => {
+        const state = useProjectStore.getState();
+        switch (action) {
+          case 'open-about':
+            setAboutOpen(true);
+            break;
+          case 'open-settings':
+            setSettingsOpen(true);
+            break;
+          case 'open-help':
+            setHelpOpen(true);
+            break;
+          case 'restart-tour':
+            void handleRestartTourFromHelp();
+            break;
+          case 'import-images':
+            triggerImportImages();
+            break;
+          case 'load-demo':
+            void state.loadDemoPack();
+            break;
+          case 'open-export':
+            if (state.images.some((i) => i.includedInMatch)) setExportModalOpen(true);
+            break;
+          case 'export-cube':
+            void state.exportSelectedCubeLut();
+            break;
+          case 'save-preset':
+            void state.exportPresetJson();
+            break;
+          case 'undo':
+            state.undo();
+            break;
+          case 'redo':
+            state.redo();
+            break;
+          case 'request-clear':
+            if (state.images.length > 0) setClearConfirmOpen(true);
+            break;
+          case 'set-ref-mode':
+            if (value === 'single-image' || value === 'consensus') {
+              state.setReferenceMode(value);
+            }
+            break;
+          case 'set-match-mode':
+            if (value === 'tonal' || value === 'palette') {
+              state.setMatchMode(value);
+            }
+            break;
+          case 'toggle-inspector':
+            state.setInspectorOpen(!state.inspectorOpen);
+            break;
+          case 'set-layout':
+            if (value === 'masonry' || value === 'uniform' || value === 'justified') {
+              state.setLayoutMode(value as LayoutMode);
+            }
+            break;
+          case 'set-locale':
+            if (value === 'zh-CN' || value === 'en') {
+              setLocale(value);
+            }
+            break;
+        }
+      });
+      return () => {
+        if (typeof unsub === 'function') unsub();
+      };
+    } catch {
+      return;
+    }
+  }, [handleRestartTourFromHelp, triggerImportImages, setLocale]);
+
+  // Mirror live frontend locale & workspace state into macOS native menu bar
+  const hasIncludedImages = images.some((i) => i.includedInMatch);
+  useEffect(() => {
+    if (!isMyGo()) return;
+    void NativeFileBridge.syncMenuState({
+      locale,
+      hasImages: images.length > 0,
+      hasIncluded: hasIncludedImages,
+      canUndo,
+      canRedo,
+      referenceMode,
+      matchMode,
+      layoutMode,
+      inspectorOpen,
+    }).catch(() => {
+      // ignore if window is tearing down
+    });
+  }, [
+    locale,
+    images.length,
+    hasIncludedImages,
+    canUndo,
+    canRedo,
+    referenceMode,
+    matchMode,
+    layoutMode,
+    inspectorOpen,
+  ]);
 
   // Global Ctrl/Cmd+V clipboard image paste + deterministic bitmap cleanup on pagehide
   useEffect(() => {

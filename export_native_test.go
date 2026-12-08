@@ -391,3 +391,38 @@ func TestReadLocalFileBase64(t *testing.T) {
 		t.Fatalf("decoded base64 mismatch: err=%v len=%d", err, len(decoded))
 	}
 }
+
+func TestResolveImagePaths_DirectoryScanAndDedup(t *testing.T) {
+	tmpDir := t.TempDir()
+	subDir := filepath.Join(tmpDir, "posters")
+	hiddenDir := filepath.Join(tmpDir, ".hidden")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatalf("mkdir posters: %v", err)
+	}
+	if err := os.MkdirAll(hiddenDir, 0o755); err != nil {
+		t.Fatalf("mkdir hidden: %v", err)
+	}
+
+	validA := filepath.Join(tmpDir, "a.png")
+	validB := filepath.Join(subDir, "b.JPG")
+	ignoredTxt := filepath.Join(tmpDir, "readme.txt")
+	ignoredHidden := filepath.Join(hiddenDir, "secret.png")
+
+	for _, p := range []string{validA, validB, ignoredTxt, ignoredHidden} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatalf("write %s: %v", p, err)
+		}
+	}
+
+	bridge := &NativeFileBridge{}
+	got, err := bridge.ResolveImagePaths([]string{tmpDir, validA})
+	if err != nil {
+		t.Fatalf("ResolveImagePaths failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 unique resolved images, got %d: %v", len(got), got)
+	}
+	if got[0] != filepath.Clean(validA) || got[1] != filepath.Clean(validB) {
+		t.Fatalf("unexpected resolved order: %v", got)
+	}
+}
