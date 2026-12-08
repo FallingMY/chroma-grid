@@ -47,10 +47,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Verify Go modules & vet
+      - name: Verify Go modules, vet & unit tests
         run: |
           go mod download
           go vet ./...
+          CGO_ENABLED=0 go test -v ./...
 
   desktop-build:
     name: MyGo Desktop Build (${{ matrix.os }})

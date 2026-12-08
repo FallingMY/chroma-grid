@@ -30,6 +30,7 @@ jobs:
       - run: bun run typecheck
       - run: bun run test
       - run: go vet ./...
+      - run: CGO_ENABLED=0 go test -v ./...
 
   build-windows:
     name: Build Windows Desktop (amd64)

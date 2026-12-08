@@ -15,7 +15,7 @@
   </p>
 
   <p>
-    <strong>English</strong> &middot; <a href="./README.zh-CN.md">简体中文</a>
+    <strong>English</strong> &middot; <a href="./README.zh-CN.md">简体中文</a> &middot; <a href="./CHANGELOG.md">Changelog</a>
   </p>
 </div>
 
@@ -42,7 +42,7 @@ When placing photos from different cameras, lighting environments, and stock sou
 ### 1. Dual-Engine Color Harmonization + Collective Consensus
 * **Mode A — Natural Tonal-Zone Alignment**: Built for heterogeneous real-world photos where skin tones and natural lighting must never break. Combines **Fritsch–Carlson monotone cubic PCHIP** lightness alignment (with `[0.65, 1.5]` slope guardrails), **endpoint-rolled-off three-zone tint matching** (shadows / midtones / highlights, protecting pure white backgrounds and black text), **one-way Chroma Ceiling compression** (softly tames neon oversaturation without forcing muted images), and optional **Soft OKLab 2D MKL hue-axis convergence**.
 * **Mode B — Weighted Palette Refactoring (3D TPS)**: Breaks area-dominance bias via power-weighted ($n_i^{0.35}$) deterministic K-Means++ clustering, lightness-weighted Hungarian pairing, and a **positive-definite regularized 3D Thin Plate Spline** ($K_{ij} = -r_{ij}$ with fixed black/white &amp; soft neutral-axis anchors).
-* **Dedicated External Style Reference &amp; Collective Consensus**: Drop a film still or moodboard into the off-grid **External Ref** slot (never occupies the poster canvas, never included in batch exports), or use **Collective Consensus** to converge all images toward their tonal median before pushing unified aesthetics in Stage 3.
+* **Docked Excluded Shelf (`⊘`) &amp; Collective Consensus**: Exclude any image (including a style reference) via `⊘` or drag-to-shelf to park it in the bottom fanned-thumbnail shelf — off-grid and skipped during batch export — while a persistent amber **Ref Only** anchor keeps shelved references one click away. Or switch to **Collective Consensus** to converge all images toward their tonal median before pushing unified aesthetics in Stage 3.
 
 <p align="center">
   <img src="docs/assets/mode-b-swatch-mapper-en.png" alt="Mode B Swatch Mapper with Pinned Skin/Brand Color Protection" width="100%" />
@@ -52,7 +52,7 @@ When placing photos from different cameras, lighting environments, and stock sou
 
 ### 2. Instant 0ms Comparison, Poster Background Context &amp; Focus Split View
 * **Zero-Latency Before/After**: Hold `Space` or `\` for a strict 0ms hard cut to originals (no crossfade that corrupts human chromatic adaptation).
-* **Poster Background Simulation**: Switch between pure black, dark charcoal, 18% neutral gray, paper cream, pure white, or any custom hex color; drag cards to reorder neighbors and inspect boundary seams in Masonry, Uniform Grid, or Justified rows.
+* **Tactile Poster Stage &amp; WYSIWYG Reorder**: Switch between pure black, dark charcoal, 18% neutral gray, paper cream, pure white, or any custom hex poster background; smoothly transition across Masonry, Uniform Grid, or Justified rows with zero canvas flashes, drag cards with grab-anchored pendulum velocity tilt &amp; live WYSIWYG reflow, paste images directly via `Ctrl/⌘+V`, right-click cards for quick actions, and undo removals cleanly via Toast Undo or `Ctrl/⌘+Z`.
 * **Straight-Alpha PNG Iron Rule**: Pixels with `alpha <= 0.05` are excluded from all tonal/palette statistics and passed through untouched during both WebGL2 compositing and full-resolution export — zero black or white halo fringes on cutouts.
 
 <p align="center">
@@ -61,7 +61,7 @@ When placing photos from different cameras, lighting environments, and stock sou
 
 ### 3. Multi-Core Go Native Export, Worker Export &amp; Standard Adobe `.cube` 3D LUT
 * **Native Multi-Core Go Export (Desktop Mode)**: Inside the MyGo desktop app, imported or dropped local files retain their disk paths; batch exports transmit only the compact `33³` Float32 LUT (~430 KB) to Go, which decodes full-res PNG/JPEG/WebP with pure-Go EXIF orientation correction and grades straight-alpha pixels concurrently across CPU cores directly to disk.
-* **Web Mode &amp; Bilingual UI**: Full `English / 简体中文` UI switching (auto-detects OS locale via `mygo-runtime` or browser language), File System Access direct folder output with zero-compression ZIP fallback, and 1-click R-fastest 33&sup3; `.cube` LUT export.
+* **Native Desktop Integration &amp; Bilingual UI**: Full `English / 简体中文` UI switching inside the top-left `ChromaGrid ▾` Brand Hub (with persistent Preferences &amp; About modals), native macOS system menu bar with live locale/state sync (keeping Windows chrome-free in dark mode), folder drag-and-drop scanning, File System Access direct folder output with ZIP fallback, and 1-click R-fastest 33&sup3; `.cube` LUT export.
 
 ---
 
@@ -113,9 +113,10 @@ bun run build        # builds portable executable (~10.6 MB) + Windows NSIS inst
 
 ### Test &amp; Verify
 ```bash
-bun run test         # 21 strict numerical & engine unit tests (OKLab <1e-5, PCHIP, Alpha, TPS, .cube)
-bun run typecheck    # TypeScript strict mode verification
-go vet ./...         # Go backend static checks
+bun run test                # 27 numerical, engine & 2D stage layout unit tests
+bun run typecheck           # TypeScript strict mode verification
+go vet ./...                # Go backend static checks
+CGO_ENABLED=0 go test ./... # Go native multi-core export & folder scan unit tests
 ```
 
 ---
@@ -125,13 +126,17 @@ go vet ./...         # Go backend static checks
 | Shortcut | Action |
 | :--- | :--- |
 | `Space` / `\` (Hold) | 0ms hard-cut compare with original images |
-| `1` / `2` | Switch between Mode A (Tonal-Zone) &amp; Mode B (Palette TPS) |
+| `Ctrl/Cmd + V` | Paste clipboard images directly onto the canvas |
+| `Ctrl/Cmd + O` / `E` | Import local images / Open batch export modal |
+| `1` / `2` | Switch between Mode A (Tonal-Zone) &amp; Mode B (Palette) |
 | `←` / `→` | Navigate selected image in grid or Focus View |
+| `Delete` / `Backspace` | Soft-delete selected card (100% undoable via Toast or `Ctrl/Cmd + Z`) |
 | Double-click Card | Open Focus View (Before/After split curtain &amp; side-by-side vs REF) |
+| Right-click Card | Open card context menu (Ref, Compare, Shelve, Export, `.cube`, Reset, Remove) |
 | Double-click Slider | Reset single parameter to default |
 | `Shift` + Drag Slider | 0.25&times; high-precision fine adjustment |
-| `Ctrl/Cmd + Z` / `Shift + Z` | Undo / Redo (50-step parameter history) |
-| `Shift + ?` | Open interactive help, workflow guide &amp; restart spotlight tour |
+| `Ctrl/Cmd + Z` / `Shift + Z` | Undo / Redo (50-step history incl. reorder &amp; soft-delete) |
+| `Ctrl/Cmd + ,` / `Shift + ?` | Open Preferences / Open Guide &amp; Shortcuts |
 
 ---
 
@@ -139,7 +144,9 @@ go vet ./...         # Go backend static checks
 
 ```text
 chroma-grid/
-├── main.go                       # MyGo desktop entrypoint & native file/dialog Go bindings
+├── main.go                       # MyGo desktop entrypoint, dialogs & folder scan Go bindings
+├── export_native.go              # Pure-Go (CGO_ENABLED=0) multi-core 3D LUT & EXIF export engine
+├── menu.go                       # Native macOS system menu bar (live i18n/state sync) & Win32 suppression
 ├── mygo.config.ts                # MyGo desktop bundling & WebView config
 ├── resources/icon.png            # 1024x1024 app icon
 ├── src/
@@ -152,9 +159,10 @@ chroma-grid/
 │   │   ├── stage3Global.ts       # Global grade, S-curve contrast, matte fade, split toning
 │   │   └── lut3d.ts              # 33^3 LUT baker, CPU trilinear sampler, R-fastest .cube export
 │   ├── engine/                   # Single shared WebGL2 dual-LUT renderer, proxy loader, export Worker
-│   ├── bridge/hostBridge.ts      # Runtime adapter (MyGo native dialogs <-> Web File System API)
-│   ├── store/useProjectStore.ts  # Zustand state orchestration, 50-step undo/redo, JSON presets
-│   └── components/               # Neutral-gray studio UI, SwatchMapper, FocusSplit, Spotlight Tour
+│   ├── bridge/hostBridge.ts      # Runtime adapter (MyGo native dialogs/export <-> Web File System API)
+│   ├── i18n/                     # Full English & Simplified Chinese localization
+│   ├── store/useProjectStore.ts  # Zustand state orchestration, undoable soft-delete pool, presets
+│   └── components/               # Brand Hub, Preferences/About, Unified 2D Stage, Shelf, FocusSplit, Tour
 └── .github/workflows/            # CI (Web + Go + Cross-Platform MyGo) & Tag Release pipelines
 ```
 

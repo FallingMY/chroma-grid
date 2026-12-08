@@ -1,25 +1,25 @@
 # ChromaGrid Roadmap & Backlog
 
-> Maintained alongside `v1.0.0`. Prioritized by real designer workflow impact and engineering ROI.
+> Maintained alongside `v1.1.0`. Prioritized by real designer workflow impact and engineering ROI.
 
 ---
 
-## P0 — v1.1 (Completed)
+## P0 — v1.1 (Shipped)
 
-### [x] 0. [Bugfix / Issue #1] Fix Vertical Gaps & Reorder Chaos in Poster Grid Layouts (Mixed Aspect Ratios Side-by-Side)
-- **Status**: Fixed & verified via live Playwright geometry audit (`Masonry 3/4-col`: `maxAspectDiff = 0`, exact `14px` vertical gaps, 0 empty columns; `Justified`: `maxAspectDiff = 0.005`; `Uniform`: `maxAspectDiff = 0.001`; isolated card drag MIME vs OS file drops).
+### [x] 0. [Bugfix / Issue #1] Unified 2D Flat Stage & Zero-Gap Mixed-Aspect Layouts
+- **Status**: Fixed & upgraded (`src/components/stage/stageLayout.ts`, unified flat 2D coordinate layout across Masonry / Uniform / Justified with zero canvas remounts, frozen-hit WYSIWYG reorder solver, tactile pointer drag with pendulum velocity tilt, and 27/27 frontend unit tests PASS).
 
-### [x] 1. Full Internationalization (`i18n`: English + Simplified Chinese)
-- **Status**: Completed (`src/i18n/translations.ts`, `src/i18n/useI18n.ts`, live `EN / 中` toggle, `mygo-runtime` `locale()`/`onLocaleChange()`, localized Go native dialogs, 0 leaked Chinese text in EN audit, English README screenshots captured).
+### [x] 1. Full Internationalization (`i18n`: English + Simplified Chinese) & Copywriting Polish
+- **Status**: Completed (`src/i18n/translations.ts`, `src/i18n/useI18n.ts`, 1-click `中文 | EN` inside Brand Hub & Preferences, `mygo-runtime` `locale()`/`onLocaleChange()`, localized Go native dialogs, developer jargon scrubbed from user-facing UI/tours/toasts).
 
-### [x] 2. Native Multi-Core Go Export Engine (Desktop Mode)
-- **Status**: Completed (`export_native.go`, `export_native_test.go`, pure-Go JPEG EXIF orientation 1–8 + PNG/JPEG/WebP decode + Straight-Alpha Float32 3D LUT trilinear interpolation + bounded multi-core worker pool; `5/5` `CGO_ENABLED=0 go test` PASS; MyGo `onFileDrop` & native picker wired).
+### [x] 2. Native Multi-Core Go Export Engine & Import Pipeline (Desktop Mode)
+- **Status**: Completed (`export_native.go`, `export_native_test.go`, pure-Go JPEG EXIF orientation 1–8 + PNG/JPEG/WebP decode + Straight-Alpha Float32 3D LUT trilinear interpolation + bounded multi-core worker pool; recursive dropped-folder scanning `ResolveImagePaths`; global `Ctrl/⌘+V` clipboard paste; `6/6` `CGO_ENABLED=0 go test` PASS).
 
-### [x] 3. Dedicated External Style Reference Slot
-- **Status**: Completed (`externalReference` store lifecycle, 3-way header switcher, `ExternalReferenceCard` in Inspector, off-grid & never exported, supported in Mode A / Mode B SwatchMapper / Focus Side-by-Side).
+### [x] 3. Docked Excluded Shelf (`⊘`), Persistent `★ REF` Anchor & Card UX Overhaul
+- **Status**: Completed — replaced the redundant separate external-reference mode with a unified Docked Excluded Shelf (fanned micro-thumbnail stack, drag-to-shelf capture, concurrent graded-canvas flight ghosts) + dual persistent `Ref Only` anchors, plus top-right in-place two-step delete, memory-capped undoable soft-delete + Toast Undo, and full right-click card context menus.
 
-### [x] 4. Engineering Polish & Verification Hardening
-- **Status**: Completed (`R-02` controls raised to `>= 24px`, Vite `manualChunks` splitting eliminated `> 500 kB` chunk warning, full MyGo Windows build verified).
+### [x] 4. Brand Hub, macOS Native Menu Bar & Engineering Hardening
+- **Status**: Completed (`BrandHubMenu`, `SettingsModal`, `AboutModal`, `menu.go` macOS-only native application menu with live locale/state sync, Windows `SetMenu(nil)` + `ThemeDark`, `R-02` `>= 24px` targets, Vite `manualChunks` splitting down to 273 kB main bundle).
 
 ---
 
