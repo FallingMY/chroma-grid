@@ -1538,11 +1538,20 @@ export const PosterStage: React.FC = () => {
               return (
                 <motion.div
                   aria-hidden="true"
+                  initial={{
+                    x: ghostFrame.x,
+                    y: ghostFrame.y,
+                    width: ghostFrame.width,
+                    height: ghostFrame.height,
+                    scale: 0.96,
+                    opacity: 0,
+                  }}
                   animate={{
                     x: ghostFrame.x,
                     y: ghostFrame.y,
                     width: ghostFrame.width,
                     height: ghostFrame.height,
+                    scale: 1,
                     opacity: activeDrag.capturedByShelf ? 0.1 : 1,
                   }}
                   transition={instantLayout ? INSTANT_TRANSITION : LAYOUT_SPRING}
@@ -1551,6 +1560,7 @@ export const PosterStage: React.FC = () => {
                     top: 0,
                     left: 0,
                     borderRadius: 8,
+                    transformOrigin: '50% 50%',
                     zIndex: 0,
                   }}
                   className="pointer-events-none border border-dashed border-white/32 bg-white/[0.05] shadow-[inset_0_0_24px_rgba(255,255,255,0.03)]"
