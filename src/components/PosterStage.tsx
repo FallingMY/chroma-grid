@@ -8,7 +8,9 @@ import {
   Maximize2,
   Trash2,
   Download,
-  Check,
+  Ban,
+  Undo2,
+  ChevronUp,
   LayoutGrid,
   Columns3,
   AlignJustify,
@@ -19,6 +21,7 @@ import { useI18n } from '@/i18n/useI18n';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { ImageItem, LayoutMode } from '@/types/project';
 import { GradedCanvas } from './GradedCanvas';
+import { BitmapThumb } from './ui/BitmapThumb';
 
 const CARD_DRAG_MIME = 'application/x-chromagrid-card';
 
@@ -372,17 +375,12 @@ const ImageCard: React.FC<ImageCardProps> = ({
 
         <button
           type="button"
-          aria-label={`${item.includedInMatch ? t.stage.excludeMatch : t.stage.includeMatch}: ${item.name}`}
-          aria-pressed={item.includedInMatch}
+          aria-label={`${t.stage.excludeMatch}: ${item.name}`}
           onClick={() => toggleImageIncluded(item.id)}
-          title={item.includedInMatch ? t.stage.excludeMatch : t.stage.includeMatch}
-          className={`p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md backdrop-blur-md border transition-colors ${
-            item.includedInMatch
-              ? 'bg-black/72 text-[#e5e5e5] border-white/15 hover:bg-black/90'
-              : 'bg-white/25 text-white border-white/35'
-          }`}
+          title={t.stage.excludeMatch}
+          className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 text-[#e5e5e5] border border-white/15 hover:bg-black/90 hover:text-white backdrop-blur-md transition-colors"
         >
-          <Check className="w-3.5 h-3.5" />
+          <Ban className="w-3.5 h-3.5" />
         </button>
 
         <button
@@ -419,10 +417,12 @@ export const PosterStage: React.FC = () => {
   const [isFileDragging, setIsFileDragging] = useState(false);
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [gridContainerWidth, setGridContainerWidth] = useState(960);
+  const [shelfOpen, setShelfOpen] = useState(false);
 
   const draggingCardIdRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const gridInnerRef = useRef<HTMLDivElement>(null);
+  const shelfRef = useRef<HTMLDivElement>(null);
 
   const images = useProjectStore((s) => s.images);
   const selectedImageId = useProjectStore((s) => s.selectedImageId);
@@ -437,6 +437,46 @@ export const PosterStage: React.FC = () => {
   const reorderImages = useProjectStore((s) => s.reorderImages);
   const updateCanvasSettings = useProjectStore((s) => s.updateCanvasSettings);
   const setLayoutMode = useProjectStore((s) => s.setLayoutMode);
+  const toggleImageIncluded = useProjectStore((s) => s.toggleImageIncluded);
+  const restoreAllExcluded = useProjectStore((s) => s.restoreAllExcluded);
+  const setReferenceImage = useProjectStore((s) => s.setReferenceImage);
+  const setFocusedImage = useProjectStore((s) => s.setFocusedImage);
+  const selectImage = useProjectStore((s) => s.selectImage);
+
+  const activeImages = useMemo(() => images.filter((i) => i.includedInMatch), [images]);
+  const excludedImages = useMemo(() => images.filter((i) => !i.includedInMatch), [images]);
+  const parkedRef = useMemo(
+    () =>
+      referenceMode === 'single-image'
+        ? (excludedImages.find((i) => i.id === referenceImageId) ?? null)
+        : null,
+    [referenceMode, excludedImages, referenceImageId]
+  );
+
+  // Close shelf popover automatically when empty or on outside click / Escape
+  useEffect(() => {
+    if (excludedImages.length === 0 && shelfOpen) {
+      setShelfOpen(false);
+    }
+  }, [excludedImages.length, shelfOpen]);
+
+  useEffect(() => {
+    if (!shelfOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (!shelfRef.current?.contains(e.target as Node)) {
+        setShelfOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShelfOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [shelfOpen]);
 
   // Track exact inner grid width via ResizeObserver for the Justified Row Solver
   useEffect(() => {
@@ -460,22 +500,22 @@ export const PosterStage: React.FC = () => {
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, [images.length > 0]);
+  }, [activeImages.length > 0]);
 
   const masonryColumns = useMemo(
     () =>
       canvasSettings.layoutMode === 'masonry'
-        ? buildMasonryColumns(images, canvasSettings.gridColumns)
+        ? buildMasonryColumns(activeImages, canvasSettings.gridColumns)
         : [],
-    [images, canvasSettings.layoutMode, canvasSettings.gridColumns]
+    [activeImages, canvasSettings.layoutMode, canvasSettings.gridColumns]
   );
 
   const justifiedRows = useMemo(
     () =>
       canvasSettings.layoutMode === 'justified'
-        ? buildJustifiedRows(images, gridContainerWidth, canvasSettings.gapPx)
+        ? buildJustifiedRows(activeImages, gridContainerWidth, canvasSettings.gapPx)
         : [],
-    [images, canvasSettings.layoutMode, gridContainerWidth, canvasSettings.gapPx]
+    [activeImages, canvasSettings.layoutMode, gridContainerWidth, canvasSettings.gapPx]
   );
 
   const isExternalFileDrag = (e: React.DragEvent) => {
@@ -623,6 +663,28 @@ export const PosterStage: React.FC = () => {
             <p className="mt-4 text-[11px] text-[#969696]">{t.stage.emptyFooter}</p>
           </motion.div>
         </div>
+      ) : activeImages.length === 0 ? (
+        <div className="flex-1 flex items-center justify-center p-8 pb-24">
+          <div className="w-full max-w-[420px] rounded-2xl bg-[#141414]/95 border border-white/[0.09] p-6 text-center shadow-2xl">
+            <div className="w-10 h-10 mx-auto rounded-xl bg-[#1f1f1f] border border-white/[0.1] flex items-center justify-center mb-3">
+              <Ban className="w-4 h-4 text-[#bdbdbd]" />
+            </div>
+            <h2 className="text-[15px] font-semibold text-[#f2f2f2]">
+              {t.stage.shelfEmptyAllTitle}
+            </h2>
+            <p className="text-[12px] text-[#9e9e9e] mt-1.5 leading-relaxed">
+              {t.stage.shelfEmptyAllDesc}
+            </p>
+            <button
+              type="button"
+              onClick={restoreAllExcluded}
+              className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#efefef] hover:bg-white text-[#111] text-[12px] font-semibold transition-colors"
+            >
+              <Undo2 className="w-3.5 h-3.5" />
+              {t.stage.restoreAll}
+            </button>
+          </div>
+        </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-6 pb-24">
           <div ref={gridInnerRef} className="w-full">
@@ -668,7 +730,7 @@ export const PosterStage: React.FC = () => {
                   gap: `${canvasSettings.gapPx}px`,
                 }}
               >
-                {images.map((item) => (
+                {activeImages.map((item) => (
                   <ImageCard
                     key={item.id}
                     item={item}
@@ -816,9 +878,205 @@ export const PosterStage: React.FC = () => {
             </button>
 
             <span className="hidden sm:inline text-[10px] font-mono text-[#a3a3a3] pl-1 whitespace-nowrap">
-              {t.stage.cardCountHint(images.length)}
+              {t.stage.cardCountHint(activeImages.length)}
             </span>
           </div>
+
+          {/* Docked Excluded Shelf (Fanned Micro-Thumbnail Stack) & Always-Visible Parked REF Anchor */}
+          {excludedImages.length > 0 && (
+            <div
+              ref={shelfRef}
+              className="relative pointer-events-auto flex items-center gap-2 ml-2 shrink-0"
+            >
+              {/* Popover Filmstrip Shelf */}
+              <AnimatePresence>
+                {shelfOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                    className="absolute bottom-12 left-0 z-40 w-[min(640px,86vw)] rounded-xl bg-[#151515]/98 backdrop-blur-xl border border-white/[0.14] shadow-[0_20px_60px_rgba(0,0,0,0.75)] p-3 select-none"
+                  >
+                    <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-white/[0.08]">
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-semibold text-[#f0f0f0]">
+                          {t.stage.shelfTitle} ({excludedImages.length})
+                        </div>
+                        <div className="text-[10px] text-[#9a9a9a] truncate">
+                          {t.stage.shelfSubtitle}
+                        </div>
+                      </div>
+                      {excludedImages.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={restoreAllExcluded}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[26px] rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-[#ececec] shrink-0 transition-colors"
+                        >
+                          <Undo2 className="w-3 h-3" />
+                          {t.stage.restoreAll}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+                      {excludedImages.map((item) => {
+                        const isItemRef =
+                          referenceMode === 'single-image' && referenceImageId === item.id;
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => selectImage(item.id)}
+                            className={`w-[136px] shrink-0 rounded-lg p-1.5 bg-[#1b1b1b] border transition-colors cursor-pointer ${
+                              isItemRef
+                                ? 'border-[#e5a93c]/65 bg-[#1e1a12]'
+                                : selectedImageId === item.id
+                                  ? 'border-white/45'
+                                  : 'border-white/[0.08] hover:border-white/25'
+                            }`}
+                          >
+                            <div className="relative w-full h-[78px] rounded overflow-hidden bg-[#0e0e0e] flex items-center justify-center">
+                              <BitmapThumb
+                                bitmap={item.proxyBitmap}
+                                maxSide={180}
+                                className="w-full h-full object-cover"
+                              />
+                              {isItemRef && (
+                                <span className="absolute top-1 left-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[9px] font-bold shadow">
+                                  <Star className="w-2.5 h-2.5 fill-current" />
+                                  {t.common.refOnly}
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1.5 text-[10px] font-medium text-[#e6e6e6] truncate">
+                              {item.name}
+                            </div>
+                            <div
+                              className="mt-1.5 flex items-center gap-1"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setReferenceImage(item.id)}
+                                title={t.stage.setAsRef}
+                                aria-label={`${t.stage.setAsRef}: ${item.name}`}
+                                className={`flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded text-[10px] transition-colors ${
+                                  isItemRef
+                                    ? 'bg-[#e5a93c] text-[#111] font-semibold'
+                                    : 'bg-white/[0.07] hover:bg-white/[0.14] text-[#dcdcdc]'
+                                }`}
+                              >
+                                <Star
+                                  className={`w-3 h-3 ${isItemRef ? 'fill-current' : ''}`}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setFocusedImage(item.id)}
+                                title={t.stage.focusCompare}
+                                aria-label={`${t.stage.focusCompare}: ${item.name}`}
+                                className="flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded bg-white/[0.07] hover:bg-white/[0.14] text-[#dcdcdc] transition-colors"
+                              >
+                                <Maximize2 className="w-3 h-3" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleImageIncluded(item.id)}
+                                title={t.stage.restoreToStage}
+                                aria-label={`${t.stage.restoreToStage}: ${item.name}`}
+                                className="flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded bg-[#efefef] hover:bg-white text-[#111] transition-colors"
+                              >
+                                <Undo2 className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+
+              {/* Docked Shelf Stack Pill (Fanned Live Micro-Thumbnails) */}
+              <button
+                type="button"
+                aria-expanded={shelfOpen}
+                onClick={() => setShelfOpen((v) => !v)}
+                title={t.stage.shelfTitle}
+                className={`inline-flex items-center gap-2 pl-2 pr-2.5 py-1.5 min-h-[38px] rounded-xl backdrop-blur-md border shadow-2xl select-none text-[11px] transition-colors ${
+                  shelfOpen
+                    ? 'bg-[#222222] border-white/30 text-white'
+                    : 'bg-[#141414]/96 border-white/[0.14] text-[#d4d4d4] hover:border-white/25 hover:text-white'
+                }`}
+              >
+                <div className="relative flex items-center h-6 w-8 shrink-0">
+                  {excludedImages.slice(0, 3).map((item, idx) => (
+                    <div
+                      key={item.id}
+                      style={{
+                        transform: `translateX(${idx * 5}px) rotate(${(idx - 1) * 5}deg)`,
+                        zIndex: 3 - idx,
+                      }}
+                      className="absolute left-0 w-5 h-5 rounded-[4px] overflow-hidden border border-white/25 shadow-md bg-[#0e0e0e]"
+                    >
+                      <BitmapThumb
+                        bitmap={item.proxyBitmap}
+                        maxSide={48}
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <span className="inline-flex items-center gap-1 font-medium whitespace-nowrap">
+                  <Ban className="w-3 h-3 text-[#a8a8a8]" />
+                  {t.stage.shelfLabel(excludedImages.length)}
+                </span>
+                <ChevronUp
+                  className={`w-3.5 h-3.5 text-[#9e9e9e] transition-transform ${
+                    shelfOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+
+              {/* Persistent Active Parked REF Anchor Pill (Guarantees REF is NEVER forgotten!) */}
+              {parkedRef && (
+                <div className="inline-flex items-center gap-2 pl-1.5 pr-2 py-1 min-h-[38px] rounded-xl bg-[#1b1710]/96 backdrop-blur-md border border-[#e5a93c]/45 shadow-2xl select-none max-w-[260px]">
+                  <button
+                    type="button"
+                    onClick={() => setFocusedImage(parkedRef.id)}
+                    title={t.stage.parkedRefPillTitle(parkedRef.name)}
+                    className="flex items-center gap-2 min-w-0 text-left group"
+                  >
+                    <BitmapThumb
+                      bitmap={parkedRef.proxyBitmap}
+                      maxSide={64}
+                      className="w-6 h-6 rounded object-cover border border-[#e5a93c]/55 shrink-0"
+                    />
+                    <div className="min-w-0 leading-tight">
+                      <div className="flex items-center gap-1">
+                        <Star className="w-2.5 h-2.5 text-[#e5a93c] fill-current shrink-0" />
+                        <span className="text-[10px] font-bold text-[#f1cb7d] shrink-0">
+                          {t.common.refOnly}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#e5e5e5] truncate group-hover:text-white">
+                        {parkedRef.name}
+                      </div>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleImageIncluded(parkedRef.id)}
+                    title={t.stage.restoreToStage}
+                    aria-label={`${t.stage.restoreToStage}: ${parkedRef.name}`}
+                    className="p-1 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-md bg-[#e5a93c]/18 hover:bg-[#e5a93c]/32 text-[#f1cb7d] shrink-0 transition-colors"
+                  >
+                    <Undo2 className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
     </main>

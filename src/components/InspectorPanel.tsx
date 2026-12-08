@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Wand2,
@@ -8,18 +8,17 @@ import {
   FolderOpen,
   Star,
   Info,
-  ImagePlus,
-  RefreshCw,
-  Trash2,
+  Undo2,
+  Maximize2,
 } from 'lucide-react';
 import { hexToOklab, oklabToHex } from '@/core/color';
 import { useI18n } from '@/i18n/useI18n';
 import { useProjectStore } from '@/store/useProjectStore';
-import type { ExternalReferenceItem } from '@/types/project';
 import { PrecisionSlider } from './ui/PrecisionSlider';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { DiagnosticStrip } from './ui/DiagnosticStrip';
 import { HueToneControl } from './ui/HueToneControl';
+import { BitmapThumb } from './ui/BitmapThumb';
 import { SwatchMapper } from './SwatchMapper';
 
 const TEMP_GRADIENT =
@@ -72,161 +71,6 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
   </button>
 );
 
-const ExternalRefThumbnail: React.FC<{ bitmap: ImageBitmap }> = ({ bitmap }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const maxSide = 96;
-    const scale = Math.min(
-      maxSide / Math.max(1, bitmap.width),
-      maxSide / Math.max(1, bitmap.height),
-      1
-    );
-    const w = Math.max(1, Math.round(bitmap.width * scale));
-    const h = Math.max(1, Math.round(bitmap.height * scale));
-    canvas.width = w;
-    canvas.height = h;
-    ctx.clearRect(0, 0, w, h);
-    ctx.drawImage(bitmap, 0, 0, w, h);
-  }, [bitmap]);
-
-  return (
-    <canvas
-      ref={canvasRef}
-      className="w-12 h-12 rounded-md object-cover bg-[#0e0e0e] border border-white/15 shrink-0"
-    />
-  );
-};
-
-interface ExternalReferenceCardProps {
-  externalReference: ExternalReferenceItem | null;
-  onSelectFile: (file: File) => Promise<void>;
-  onClear: () => void;
-}
-
-const ExternalReferenceCard: React.FC<ExternalReferenceCardProps> = ({
-  externalReference,
-  onSelectFile,
-  onClear,
-}) => {
-  const { t } = useI18n();
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [dragActive, setDragActive] = useState(false);
-
-  const handleFile = (file: File | undefined) => {
-    if (!file) return;
-    void onSelectFile(file);
-  };
-
-  return (
-    <div
-      onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
-          e.preventDefault();
-          e.stopPropagation();
-          setDragActive(true);
-        }
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-          setDragActive(false);
-        }
-      }}
-      onDrop={(e) => {
-        if (e.dataTransfer.files?.length) {
-          e.preventDefault();
-          e.stopPropagation();
-          setDragActive(false);
-          handleFile(e.dataTransfer.files[0]);
-        }
-      }}
-      className={`p-2.5 rounded-lg border transition-colors ${
-        dragActive
-          ? 'bg-[#221f16] border-[#e5a93c]'
-          : externalReference
-            ? 'bg-[#1a1814] border-[#e5a93c]/35'
-            : 'bg-[#171717] border-dashed border-white/[0.16]'
-      }`}
-    >
-      <input
-        ref={inputRef}
-        type="file"
-        accept="image/*"
-        className="hidden"
-        onChange={(e) => {
-          handleFile(e.target.files?.[0]);
-          e.target.value = '';
-        }}
-      />
-
-      {!externalReference ? (
-        <div className="space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#ececec]">
-              <ImagePlus className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
-              {t.inspector.extRefCardTitle}
-            </span>
-          </div>
-          <p className="text-[10px] text-[#a0a0a0] leading-relaxed">
-            {t.inspector.extRefEmptyDesc}
-          </p>
-          <button
-            type="button"
-            onClick={() => inputRef.current?.click()}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 min-h-[28px] rounded-md bg-[#242424] hover:bg-[#2f2f2f] border border-white/[0.12] text-[11px] font-medium text-[#f0f0f0] transition-colors"
-          >
-            <ImagePlus className="w-3.5 h-3.5 text-[#e5a93c]" />
-            <span>{t.inspector.extRefUpload}</span>
-          </button>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2.5">
-          <ExternalRefThumbnail bitmap={externalReference.proxyBitmap} />
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex items-center justify-between gap-1.5">
-              <span className="text-[11px] font-medium text-[#f2f2f2] truncate">
-                {externalReference.name}
-              </span>
-              <span className="font-mono text-[9px] text-[#9e9e9e] shrink-0 tabular-nums">
-                {externalReference.naturalWidth}×{externalReference.naturalHeight}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-1.5 flex-wrap">
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#e5a93c]/18 border border-[#e5a93c]/35 text-[9px] font-medium text-[#f1cb7d]">
-                {t.inspector.extRefBadgeNote}
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => inputRef.current?.click()}
-                  title={t.inspector.extRefReplace}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 min-h-[24px] rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-[#dedede] hover:text-white transition-colors"
-                >
-                  <RefreshCw className="w-2.5 h-2.5" />
-                  <span>{t.inspector.extRefReplace}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={onClear}
-                  title={t.inspector.extRefClear}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 min-h-[24px] rounded bg-white/[0.04] hover:bg-red-500/20 text-[10px] text-[#a8a8a8] hover:text-red-300 transition-colors"
-                >
-                  <Trash2 className="w-2.5 h-2.5" />
-                  <span>{t.inspector.extRefClear}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
 export const InspectorPanel: React.FC = () => {
   const { t } = useI18n();
   const presetInputRef = useRef<HTMLInputElement>(null);
@@ -235,7 +79,6 @@ export const InspectorPanel: React.FC = () => {
   const selectedImageId = useProjectStore((s) => s.selectedImageId);
   const referenceMode = useProjectStore((s) => s.referenceMode);
   const referenceImageId = useProjectStore((s) => s.referenceImageId);
-  const externalReference = useProjectStore((s) => s.externalReference);
   const matchMode = useProjectStore((s) => s.matchMode);
   const tonalParams = useProjectStore((s) => s.tonalParams);
   const paletteConfig = useProjectStore((s) => s.paletteConfig);
@@ -251,8 +94,8 @@ export const InspectorPanel: React.FC = () => {
 
   const setInspectorTab = useProjectStore((s) => s.setInspectorTab);
   const commitHistory = useProjectStore((s) => s.commitHistory);
-  const setExternalReferenceFromFile = useProjectStore((s) => s.setExternalReferenceFromFile);
-  const clearExternalReference = useProjectStore((s) => s.clearExternalReference);
+  const toggleImageIncluded = useProjectStore((s) => s.toggleImageIncluded);
+  const setFocusedImage = useProjectStore((s) => s.setFocusedImage);
 
   const updateSelectedStage1 = useProjectStore((s) => s.updateSelectedStage1);
   const resetSelectedStage1 = useProjectStore((s) => s.resetSelectedStage1);
@@ -289,11 +132,17 @@ export const InspectorPanel: React.FC = () => {
     referenceMode !== 'consensus' ? getActiveReferencePalette() : [];
   const effectiveMappings = selected ? getEffectiveMappingsForImage(selected.id) : [];
 
+  const refItem =
+    referenceMode === 'single-image'
+      ? (images.find((i) => i.id === referenceImageId) ?? null)
+      : null;
+  const parkedRef = refItem && !refItem.includedInMatch ? refItem : null;
+
   const refLabel =
     referenceMode === 'consensus'
       ? t.common.consensus
-      : referenceMode === 'external'
-        ? t.common.extRef
+      : parkedRef
+        ? t.common.refOnly
         : t.common.reference;
 
   return (
@@ -332,12 +181,48 @@ export const InspectorPanel: React.FC = () => {
           reanalyzing={selected !== null && reanalyzingImageId === selected.id}
         />
 
-        {referenceMode === 'external' && (
-          <ExternalReferenceCard
-            externalReference={externalReference}
-            onSelectFile={setExternalReferenceFromFile}
-            onClear={clearExternalReference}
-          />
+        {parkedRef && (
+          <div className="flex items-center gap-2.5 p-2 rounded-lg bg-[#1b1710] border border-[#e5a93c]/35">
+            <BitmapThumb
+              bitmap={parkedRef.proxyBitmap}
+              maxSide={80}
+              className="w-9 h-9 rounded object-cover bg-[#0e0e0e] border border-[#e5a93c]/40 shrink-0"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <span className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[9px] font-bold shrink-0">
+                  <Star className="w-2 h-2 fill-current" />
+                  {t.common.refBadge}
+                </span>
+                <span className="text-[11px] font-medium text-[#f2f2f2] truncate">
+                  {parkedRef.name}
+                </span>
+              </div>
+              <div className="text-[10px] text-[#d6b36a] mt-0.5">
+                {t.stage.parkedRefSub}
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFocusedImage(parkedRef.id)}
+                title={t.stage.focusCompare}
+                aria-label={`${t.stage.focusCompare}: ${parkedRef.name}`}
+                className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-white/[0.06] hover:bg-white/[0.14] text-[#e5e5e5] transition-colors"
+              >
+                <Maximize2 className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleImageIncluded(parkedRef.id)}
+                title={t.stage.restoreToStage}
+                aria-label={`${t.stage.restoreToStage}: ${parkedRef.name}`}
+                className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-[#e5a93c]/18 hover:bg-[#e5a93c]/30 text-[#f1cb7d] transition-colors"
+              >
+                <Undo2 className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
         )}
 
         {/* 3-Stage Pipeline Tabs */}

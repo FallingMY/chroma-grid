@@ -14,33 +14,6 @@ import { useI18n } from '@/i18n/useI18n';
 import { useProjectStore } from '@/store/useProjectStore';
 import { GradedCanvas } from './GradedCanvas';
 
-const ExternalRefCanvas: React.FC<{ bitmap: ImageBitmap }> = ({ bitmap }) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    ctx.clearRect(0, 0, bitmap.width, bitmap.height);
-    ctx.drawImage(bitmap, 0, 0);
-  }, [bitmap]);
-
-  return (
-    <canvas
-      ref={canvasRef}
-      style={{
-        display: 'block',
-        width: '100%',
-        height: '100%',
-        objectFit: 'contain',
-      }}
-    />
-  );
-};
-
 export const FocusSplitModal: React.FC = () => {
   const { t } = useI18n();
   const [splitPct, setSplitPct] = useState(50);
@@ -52,7 +25,6 @@ export const FocusSplitModal: React.FC = () => {
   const focusedImageId = useProjectStore((s) => s.focusedImageId);
   const referenceMode = useProjectStore((s) => s.referenceMode);
   const referenceImageId = useProjectStore((s) => s.referenceImageId);
-  const externalReference = useProjectStore((s) => s.externalReference);
   const canvasSettings = useProjectStore((s) => s.canvasSettings);
 
   const setFocusedImage = useProjectStore((s) => s.setFocusedImage);
@@ -61,17 +33,13 @@ export const FocusSplitModal: React.FC = () => {
 
   const currentIndex = images.findIndex((i) => i.id === focusedImageId);
   const current = currentIndex >= 0 ? images[currentIndex] : null;
-  const isExternalRefMode = referenceMode === 'external';
   const refItem =
     referenceMode === 'single-image'
       ? (images.find((i) => i.id === referenceImageId) ?? null)
       : null;
-  const activeExternalRef = isExternalRefMode ? externalReference : null;
   const isCurrentRef =
     referenceMode === 'single-image' && current !== null && current.id === referenceImageId;
-  const canSideBySide = isExternalRefMode
-    ? Boolean(activeExternalRef && current)
-    : Boolean(refItem && current && refItem.id !== current.id);
+  const canSideBySide = Boolean(refItem && current && refItem.id !== current.id);
 
   // Prevent contradictory "REF compared against REF" when arrow-navigating onto reference image
   useEffect(() => {
@@ -328,25 +296,7 @@ export const FocusSplitModal: React.FC = () => {
               </motion.div>
             ) : (
               <div className="w-full h-full max-w-[1360px] grid grid-cols-2 gap-6 items-center">
-                {activeExternalRef ? (
-                  <div className="flex flex-col items-center gap-2 h-full justify-center">
-                    <div
-                      className={`relative max-h-[75vh] max-w-full rounded-lg overflow-hidden ring-2 ring-[#e5a93c]/75 shadow-2xl ${
-                        activeExternalRef.hasAlpha && canvasSettings.showAlphaChecker
-                          ? 'alpha-checkerboard'
-                          : ''
-                      }`}
-                      style={{
-                        aspectRatio: `${activeExternalRef.naturalWidth} / ${activeExternalRef.naturalHeight}`,
-                      }}
-                    >
-                      <ExternalRefCanvas bitmap={activeExternalRef.proxyBitmap} />
-                      <span className="absolute top-2.5 left-2.5 px-2 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-bold">
-                        {t.focusModal.refLabel(activeExternalRef.name)}
-                      </span>
-                    </div>
-                  </div>
-                ) : refItem ? (
+                {refItem ? (
                   <div className="flex flex-col items-center gap-2 h-full justify-center">
                     <div
                       className={`relative max-h-[75vh] max-w-full rounded-lg overflow-hidden ring-2 ring-[#e5a93c]/75 shadow-2xl ${

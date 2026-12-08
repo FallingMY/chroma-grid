@@ -2,7 +2,7 @@ export type Vec3 = [number, number, number];
 export type Vec2 = [number, number];
 
 export type MatchMode = 'tonal' | 'palette';
-export type ReferenceMode = 'single-image' | 'external' | 'consensus';
+export type ReferenceMode = 'single-image' | 'consensus';
 
 export interface Stage1Params {
   autoPreNormalize: boolean;

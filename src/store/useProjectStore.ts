@@ -36,7 +36,6 @@ import type {
   CanvasSettings,
   ExportOptions,
   ExportProgress,
-  ExternalReferenceItem,
   ImageItem,
   LayoutMode,
   ProjectPreset,
@@ -72,7 +71,6 @@ interface ProjectStore {
   focusedImageId: string | null;
   referenceMode: ReferenceMode;
   referenceImageId: string | null;
-  externalReference: ExternalReferenceItem | null;
   matchMode: MatchMode;
   tonalParams: TonalMatchParams;
   paletteConfig: PaletteConfig;
@@ -108,10 +106,7 @@ interface ProjectStore {
   removeImage: (id: string) => void;
   clearAllImages: () => void;
   reorderImages: (sourceId: string, targetId: string) => void;
-
-  // External style reference (off-grid, never exported)
-  setExternalReferenceFromFile: (file: File) => Promise<void>;
-  clearExternalReference: () => void;
+  restoreAllExcluded: () => void;
 
   selectImage: (id: string | null) => void;
   setFocusedImage: (id: string | null) => void;
@@ -211,26 +206,20 @@ function getConsensusFromState(state: Pick<ProjectStore, 'images'>): TonalStats 
 }
 
 function getRefTonalFromState(
-  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId' | 'externalReference'>
+  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId'>
 ): TonalStats | null {
   if (state.referenceMode === 'consensus') {
     return getConsensusFromState(state);
-  }
-  if (state.referenceMode === 'external') {
-    return state.externalReference?.analysis.tonal ?? null;
   }
   const ref = state.images.find((i) => i.id === state.referenceImageId);
   return ref?.analysis?.tonal ?? null;
 }
 
 function getRefPaletteFromState(
-  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId' | 'externalReference'>
+  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId'>
 ): SwatchCluster[] {
   if (state.referenceMode === 'consensus') {
     return [];
-  }
-  if (state.referenceMode === 'external') {
-    return state.externalReference?.analysis.palette ?? [];
   }
   const ref = state.images.find((i) => i.id === state.referenceImageId);
   return ref?.analysis?.palette ?? [];
@@ -254,7 +243,6 @@ function buildBakeContext(
     | 'images'
     | 'referenceMode'
     | 'referenceImageId'
-    | 'externalReference'
     | 'matchMode'
     | 'tonalParams'
     | 'paletteConfig'
@@ -367,7 +355,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   focusedImageId: null,
   referenceMode: 'single-image',
   referenceImageId: null,
-  externalReference: null,
   matchMode: 'tonal',
   tonalParams: createDefaultTonalParams(),
   paletteConfig: createDefaultPaletteConfig(),
@@ -644,68 +631,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
   },
 
-  setExternalReferenceFromFile: async (file) => {
-    const t = getTranslations().toasts;
-    set({ loadingFiles: true });
-    try {
-      const loaded = await loadImageFile(file, 1024);
-      const kCount = get().paletteConfig.kCount;
-      const analysis = analyzeImageProxy(loaded.proxyPixels, createDefaultStage1(), kCount);
-      const prev = get().externalReference;
-      if (prev) {
-        try {
-          prev.proxyBitmap.close();
-        } catch {
-          // ignore
-        }
-      }
-      const extItem: ExternalReferenceItem = {
-        id: `ext_${uid()}`,
-        name: file.name,
-        naturalWidth: loaded.naturalWidth,
-        naturalHeight: loaded.naturalHeight,
-        hasAlpha: loaded.hasAlpha,
-        proxyBitmap: loaded.proxyBitmap,
-        proxyPixels: loaded.proxyPixels,
-        proxyWidth: loaded.proxyWidth,
-        proxyHeight: loaded.proxyHeight,
-        analysis,
-      };
-      get().commitHistory();
-      set((s) => ({
-        externalReference: extItem,
-        referenceMode: 'external',
-        images: s.images.map((img) => ({ ...img, paletteOverrides: null })),
-      }));
-      rebakeAllImageLutsImmediate(get, set);
-      get().showToast(t.extRefLoaded(file.name), 'success');
-    } catch (err) {
-      console.error('Failed to load external reference:', err);
-      get().showToast(t.decodeFailed, 'error');
-    } finally {
-      set({ loadingFiles: false });
-    }
-  },
-
-  clearExternalReference: () => {
-    const prev = get().externalReference;
-    if (prev) {
-      try {
-        prev.proxyBitmap.close();
-      } catch {
-        // ignore
-      }
-    }
-    get().commitHistory();
-    set((s) => ({
-      externalReference: null,
-      referenceMode: s.referenceMode === 'external' ? 'single-image' : s.referenceMode,
-      images: s.images.map((img) => ({ ...img, paletteOverrides: null })),
-    }));
-    rebakeAllImageLutsImmediate(get, set);
-    get().showToast(getTranslations().toasts.extRefCleared, 'info');
-  },
-
   removeImage: (id) => {
     const state = get();
     const target = state.images.find((i) => i.id === id);
@@ -823,11 +748,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
     get().commitHistory();
     const switchedRefMode = mode === 'palette' && state.referenceMode === 'consensus';
-    const nextRefMode: ReferenceMode = switchedRefMode
-      ? state.externalReference
-        ? 'external'
-        : 'single-image'
-      : state.referenceMode;
+    const nextRefMode: ReferenceMode = switchedRefMode ? 'single-image' : state.referenceMode;
     const nextRefId =
       state.referenceImageId ?? (state.images.length > 0 ? state.images[0].id : null);
     set({
@@ -842,13 +763,53 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   toggleImageIncluded: (id) => {
+    const state = get();
+    const target = state.images.find((i) => i.id === id);
+    if (!target) return;
+
+    const nextIncluded = !target.includedInMatch;
+    const isRef = state.referenceMode === 'single-image' && state.referenceImageId === id;
+
+    get().commitHistory();
+    set((s) => {
+      const nextImages = s.images.map((img) =>
+        img.id === id ? { ...img, includedInMatch: nextIncluded } : img
+      );
+      let nextSelected = s.selectedImageId;
+      if (!nextIncluded && s.selectedImageId === id) {
+        const firstActive = nextImages.find((img) => img.includedInMatch);
+        nextSelected = firstActive?.id ?? id;
+      } else if (nextIncluded) {
+        nextSelected = id;
+      }
+      return {
+        images: nextImages,
+        selectedImageId: nextSelected,
+      };
+    });
+    rebakeAllImageLutsImmediate(get, set);
+
+    const t = getTranslations().toasts;
+    if (!nextIncluded) {
+      get().showToast(
+        isRef ? t.shelvedAsRef(target.name) : t.shelvedImage(target.name),
+        'info'
+      );
+    } else {
+      get().showToast(t.restoredImage(target.name), 'success');
+    }
+  },
+
+  restoreAllExcluded: () => {
+    const state = get();
+    const count = state.images.filter((i) => !i.includedInMatch).length;
+    if (count === 0) return;
     get().commitHistory();
     set((s) => ({
-      images: s.images.map((img) =>
-        img.id === id ? { ...img, includedInMatch: !img.includedInMatch } : img
-      ),
+      images: s.images.map((img) => (img.includedInMatch ? img : { ...img, includedInMatch: true })),
     }));
     rebakeAllImageLutsImmediate(get, set);
+    get().showToast(getTranslations().toasts.restoredAllExcluded(count), 'success');
   },
 
   updateSelectedStage1: (patch) => {
@@ -958,16 +919,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
     if (nextK !== prevK) {
       set((s) => ({
-        externalReference: s.externalReference
-          ? {
-              ...s.externalReference,
-              analysis: analyzeImageProxy(
-                s.externalReference.proxyPixels,
-                createDefaultStage1(),
-                nextK
-              ),
-            }
-          : null,
         images: s.images.map((img) => ({
           ...img,
           analysis: analyzeImageProxy(img.proxyPixels, img.stage1, nextK),
@@ -987,16 +938,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({ paletteConfig: def });
     if (prevK !== def.kCount) {
       set((s) => ({
-        externalReference: s.externalReference
-          ? {
-              ...s.externalReference,
-              analysis: analyzeImageProxy(
-                s.externalReference.proxyPixels,
-                createDefaultStage1(),
-                def.kCount
-              ),
-            }
-          : null,
         images: s.images.map((img) => ({
           ...img,
           analysis: analyzeImageProxy(img.proxyPixels, img.stage1, def.kCount),
@@ -1115,11 +1056,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       const nextPalette = { ...createDefaultPaletteConfig(), ...(parsed.paletteConfig ?? {}) };
       const prevK = get().paletteConfig.kCount;
 
+      const presetRefMode =
+        (parsed.referenceMode as string | undefined) === 'external'
+          ? 'single-image'
+          : parsed.referenceMode;
+
       set((s) => ({
-        referenceMode:
-          parsed.referenceMode === 'external' && !s.externalReference
-            ? s.referenceMode
-            : (parsed.referenceMode ?? s.referenceMode),
+        referenceMode: presetRefMode ?? s.referenceMode,
         matchMode: parsed.matchMode ?? s.matchMode,
         tonalParams: nextTonal,
         paletteConfig: nextPalette,

@@ -22,7 +22,7 @@ export interface Translations {
     alphaTag: string;
     refBadge: string;
     consensus: string;
-    extRef: string;
+    refOnly: string;
   };
   header: {
     importImages: string;
@@ -35,8 +35,6 @@ export interface Translations {
     clearAllTitle: string;
     refSourceAria: string;
     refSingle: string;
-    refExternal: string;
-    refExternalTitle: string;
     refConsensus: string;
     matchModeAria: string;
     modeTonal: string;
@@ -93,6 +91,15 @@ export interface Translations {
     checkerOnTitle: string;
     checkerOffTitle: string;
     cardCountHint: (n: number) => string;
+    shelfLabel: (n: number) => string;
+    shelfTitle: string;
+    shelfSubtitle: string;
+    shelfEmptyAllTitle: string;
+    shelfEmptyAllDesc: string;
+    restoreAll: string;
+    restoreToStage: string;
+    parkedRefSub: string;
+    parkedRefPillTitle: (name: string) => string;
   };
   inspector: {
     noSelection: string;
@@ -167,12 +174,6 @@ export interface Translations {
     strengthLabel: string;
     loadPreset: string;
     savePreset: string;
-    extRefCardTitle: string;
-    extRefEmptyDesc: string;
-    extRefUpload: string;
-    extRefReplace: string;
-    extRefClear: string;
-    extRefBadgeNote: string;
   };
   diagnostic: {
     empty: string;
@@ -319,8 +320,10 @@ export interface Translations {
     batchExportFailed: (msg: string) => string;
     declineHint: string;
     tourCompleted: string;
-    extRefLoaded: (name: string) => string;
-    extRefCleared: string;
+    shelvedImage: (name: string) => string;
+    shelvedAsRef: (name: string) => string;
+    restoredImage: (name: string) => string;
+    restoredAllExcluded: (count: number) => string;
   };
   nativeDialogs: {
     pickExportDirTitle: string;
@@ -352,7 +355,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       alphaTag: '透明底',
       refBadge: 'REF',
       consensus: '共性均值',
-      extRef: '外部参考',
+      refOnly: '仅作参考',
     },
     header: {
       importImages: '导入图片',
@@ -364,9 +367,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       clearAllAria: '清空全部图片',
       clearAllTitle: '清空画布（需二次确认）',
       refSourceAria: '参考基准源',
-      refSingle: '画布参考图',
-      refExternal: '外部参考',
-      refExternalTitle: '使用不占画布、不参与导出的独立风格参考图',
+      refSingle: '参考图',
       refConsensus: '共性均值',
       matchModeAria: '色彩对齐模式',
       modeTonal: '影调三区',
@@ -431,6 +432,15 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       checkerOnTitle: '透明底显示棋盘格（点击切换为直接透出海报底色）',
       checkerOffTitle: '透明底直接透出海报底色（点击开启棋盘格检查）',
       cardCountHint: (n) => `${n} 张 · 拖拽可换位`,
+      shelfLabel: (n) => `已搁置 ${n}`,
+      shelfTitle: '已排除 / 搁置素材',
+      shelfSubtitle: '不参与海报排版与批量导出，仍可设为参考图或随时放回',
+      shelfEmptyAllTitle: '全部图片均已移入搁置栈',
+      shelfEmptyAllDesc: '从下方搁置栈放回需要参与排版的图片，或一键全部恢复。',
+      restoreAll: '全部放回画布',
+      restoreToStage: '放回画布',
+      parkedRefSub: '仅作参考 · 不占画布 · 不导出',
+      parkedRefPillTitle: (name) => `当前参考图（已搁置）：${name} — 点击查看对比`,
     },
     inspector: {
       noSelection: '未选择图片',
@@ -507,12 +517,6 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       strengthLabel: '注入强度',
       loadPreset: '载入预设',
       savePreset: '保存预设',
-      extRefCardTitle: '独立外部风格参考图',
-      extRefEmptyDesc: '导入一张剧照或情绪板作为纯色彩目标——不占用海报拼贴网格，也不会被批量导出。',
-      extRefUpload: '选择外部参考图',
-      extRefReplace: '更换',
-      extRefClear: '清除',
-      extRefBadgeNote: '不进画布 · 不参与导出',
     },
     diagnostic: {
       empty: '导入并选中图片后，在此实时对照参考影调与主色板',
@@ -720,8 +724,10 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       batchExportFailed: (msg) => `批量导出失败：${msg}`,
       declineHint: '随时点击右上角「?」图标（或按 Shift + ?）查看教程与重开引导',
       tourCompleted: '引导完成！随时可通过右上角「?」查看快捷键或重播引导',
-      extRefLoaded: (name) => `已载入外部风格参考图：${name}（不占网格、不参与导出）`,
-      extRefCleared: '已清除外部风格参考图',
+      shelvedImage: (name) => `已移入底部搁置栈：${name}`,
+      shelvedAsRef: (name) => `已移出画布，仍作为色彩参考：${name}`,
+      restoredImage: (name) => `已放回画布：${name}`,
+      restoredAllExcluded: (count) => `已将 ${count} 张搁置图片全部放回画布`,
     },
     nativeDialogs: {
       pickExportDirTitle: '选择无损原图导出目录',
@@ -751,7 +757,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       alphaTag: 'ALPHA',
       refBadge: 'REF',
       consensus: 'Consensus',
-      extRef: 'External Ref',
+      refOnly: 'Ref Only',
     },
     header: {
       importImages: 'Import',
@@ -763,9 +769,7 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       clearAllAria: 'Clear all images',
       clearAllTitle: 'Clear canvas (confirmation required)',
       refSourceAria: 'Reference Source',
-      refSingle: 'Canvas Ref',
-      refExternal: 'External Ref',
-      refExternalTitle: 'Use a dedicated style reference image outside the poster grid & exports',
+      refSingle: 'Reference',
       refConsensus: 'Consensus',
       matchModeAria: 'Color Match Engine',
       modeTonal: 'Tonal-Zone',
@@ -830,6 +834,15 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       checkerOnTitle: 'Showing alpha checkerboard (click to blend onto poster BG)',
       checkerOffTitle: 'Blending alpha onto poster BG (click for checkerboard)',
       cardCountHint: (n) => `${n} items · Drag to reorder`,
+      shelfLabel: (n) => `Shelved ${n}`,
+      shelfTitle: 'Excluded / Shelved Assets',
+      shelfSubtitle: 'Off-grid and skipped during batch export — still usable as Reference anytime',
+      shelfEmptyAllTitle: 'All images are currently shelved',
+      shelfEmptyAllDesc: 'Restore images from the shelf below or bring everything back to the canvas.',
+      restoreAll: 'Restore All to Canvas',
+      restoreToStage: 'Restore to Canvas',
+      parkedRefSub: 'Ref Only · Off-grid · Not exported',
+      parkedRefPillTitle: (name) => `Active Reference (Shelved): ${name} — Click to inspect`,
     },
     inspector: {
       noSelection: 'No image selected',
@@ -906,13 +919,6 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       strengthLabel: 'Amount',
       loadPreset: 'Load Preset',
       savePreset: 'Save Preset',
-      extRefCardTitle: 'Dedicated External Style Reference',
-      extRefEmptyDesc:
-        'Load a film still or moodboard as a pure color target — never occupies the poster grid and never exports.',
-      extRefUpload: 'Choose External Reference',
-      extRefReplace: 'Replace',
-      extRefClear: 'Clear',
-      extRefBadgeNote: 'Off-grid · Never exported',
     },
     diagnostic: {
       empty: 'Select an image to compare lightness distribution & dominant swatches against Reference',
@@ -1121,8 +1127,10 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       batchExportFailed: (msg) => `Batch export failed: ${msg}`,
       declineHint: 'Click the top-right "?" icon (or press Shift + ?) anytime for the guide & tour',
       tourCompleted: 'Tour complete! Click "?" anytime to view shortcuts or replay.',
-      extRefLoaded: (name) => `Loaded External Reference: ${name} (off-grid, never exported)`,
-      extRefCleared: 'Cleared External Style Reference',
+      shelvedImage: (name) => `Moved to shelf: ${name}`,
+      shelvedAsRef: (name) => `Moved off-grid (still active as Reference): ${name}`,
+      restoredImage: (name) => `Restored to canvas: ${name}`,
+      restoredAllExcluded: (count) => `Restored ${count} shelved images to canvas`,
     },
     nativeDialogs: {
       pickExportDirTitle: 'Choose Lossless Export Directory',

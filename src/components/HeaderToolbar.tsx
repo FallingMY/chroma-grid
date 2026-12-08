@@ -12,7 +12,6 @@ import {
   Sparkles,
   Users,
   Star,
-  ImagePlus,
   SlidersHorizontal,
   Palette,
   Loader2,
@@ -188,12 +187,6 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
               value: 'single-image',
               label: t.header.refSingle,
               icon: <Star className="w-3 h-3" />,
-            },
-            {
-              value: 'external',
-              label: t.header.refExternal,
-              icon: <ImagePlus className="w-3 h-3" />,
-              title: t.header.refExternalTitle,
             },
             {
               value: 'consensus',

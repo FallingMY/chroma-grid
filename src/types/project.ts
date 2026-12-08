@@ -52,20 +52,6 @@ export interface ImageItem {
   revision: number;
 }
 
-/** Dedicated style reference image that never occupies the poster grid or batch exports */
-export interface ExternalReferenceItem {
-  id: string;
-  name: string;
-  naturalWidth: number;
-  naturalHeight: number;
-  hasAlpha: boolean;
-  proxyBitmap: ImageBitmap;
-  proxyPixels: Uint8ClampedArray;
-  proxyWidth: number;
-  proxyHeight: number;
-  analysis: ImageAnalysis;
-}
-
 export interface CanvasSettings {
   bgColor: string;
   layoutMode: LayoutMode;
