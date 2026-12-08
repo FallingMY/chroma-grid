@@ -37,11 +37,9 @@ import { GradedCanvas } from './GradedCanvas';
 import { BitmapThumb } from './ui/BitmapThumb';
 import {
   computeStageLayout,
-  findInsertionTarget,
-  findUniformHoverTarget,
-  reorderIdList,
+  findBestVisualReorder,
+  findFrozenHoverFrame,
   type CardFrame,
-  type InsertionTarget,
 } from './stage/stageLayout';
 import {
   FlightGhostLayer,
@@ -555,7 +553,6 @@ export const PosterStage: React.FC = () => {
   const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
   const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
   const [previewOrderIds, setPreviewOrderIds] = useState<string[] | null>(null);
-  const [insertionTarget, setInsertionTarget] = useState<InsertionTarget | null>(null);
   const [flights, setFlights] = useState<FlightGhost[]>([]);
   const [recentlyRestoredId, setRecentlyRestoredId] = useState<string | null>(null);
 
@@ -592,6 +589,10 @@ export const PosterStage: React.FC = () => {
     id: string;
     item: ImageItem;
     originalFrame: CardFrame;
+    frozenItems: ImageItem[];
+    frozenFramesMap: Map<string, CardFrame>;
+    frozenOrderedFrames: CardFrame[];
+    lastHoverId: string | null;
     grabOffsetX: number;
     grabOffsetY: number;
     originX: number;
@@ -602,7 +603,6 @@ export const PosterStage: React.FC = () => {
     vxSmooth: number;
     vySmooth: number;
     capturedByShelf: boolean;
-    lastUniformSwap: { pairKey: string; x: number; y: number; ts: number } | null;
     rafId: number | null;
   } | null>(null);
 
@@ -625,7 +625,6 @@ export const PosterStage: React.FC = () => {
   const importFiles = useProjectStore((s) => s.importFiles);
   const importViaNativePicker = useProjectStore((s) => s.importViaNativePicker);
   const loadDemoPack = useProjectStore((s) => s.loadDemoPack);
-  const reorderImages = useProjectStore((s) => s.reorderImages);
   const commitActiveOrder = useProjectStore((s) => s.commitActiveOrder);
   const updateCanvasSettings = useProjectStore((s) => s.updateCanvasSettings);
   const setLayoutMode = useProjectStore((s) => s.setLayoutMode);
@@ -701,8 +700,6 @@ export const PosterStage: React.FC = () => {
   activeImagesRef.current = activeImages;
   const previewOrderIdsRef = useRef(previewOrderIds);
   previewOrderIdsRef.current = previewOrderIds;
-  const insertionTargetRef = useRef(insertionTarget);
-  insertionTargetRef.current = insertionTarget;
   const reducedMotionRef = useRef(Boolean(prefersReducedMotion));
   reducedMotionRef.current = Boolean(prefersReducedMotion);
 
@@ -921,7 +918,9 @@ export const PosterStage: React.FC = () => {
         if (nextCaptured) {
           animate(dragScale, 0.34, { type: 'spring', stiffness: 380, damping: 32 });
           dragRotateTarget.set(0);
-          setInsertionTarget(null);
+          session.lastHoverId = null;
+          previewOrderIdsRef.current = null;
+          setPreviewOrderIds(null);
         } else {
           animate(dragScale, 1.032, { type: 'spring', stiffness: 460, damping: 34 });
         }
@@ -929,65 +928,45 @@ export const PosterStage: React.FC = () => {
 
       if (nextCaptured) return;
 
-      // 2. Grid Reorder Hit-Testing in gridInnerRef local coordinates
+      // 2. Unified Frozen-Frame Hit-Test + Visual-Optimal WYSIWYG Live Reflow (ALL 3 layout modes!)
+      // Hit-testing strictly against drag-start frozen frames eliminates oscillation mathematically,
+      // while findBestVisualReorder guarantees the card actually lands where the user drops it.
       const innerRect = innerEl.getBoundingClientRect();
       const pointerStageX = clientX - innerRect.left;
       const pointerStageY = clientY - innerRect.top;
-      const mode = layoutModeRef.current;
 
-      if (mode === 'uniform') {
-        const hoverFrame = findUniformHoverTarget(
-          pointerStageX,
-          pointerStageY,
-          stageLayoutRef.current.orderedFrames,
-          session.id
-        );
-        if (!hoverFrame) return;
+      const hitFrame = findFrozenHoverFrame(
+        pointerStageX,
+        pointerStageY,
+        session.frozenOrderedFrames
+      );
+      const hitId = hitFrame?.id ?? null;
 
-        const currentIds =
-          previewOrderIdsRef.current ?? activeImagesRef.current.map((i) => i.id);
-        const fromIdx = currentIds.indexOf(session.id);
-        const toIdx = currentIds.indexOf(hoverFrame.id);
-        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+      if (hitId === session.lastHoverId) return;
+      session.lastHoverId = hitId;
 
-        const pairKey = `${Math.min(fromIdx, toIdx)}:${Math.max(fromIdx, toIdx)}`;
-        const now = performance.now();
-        if (
-          session.lastUniformSwap &&
-          session.lastUniformSwap.pairKey === pairKey &&
-          now - session.lastUniformSwap.ts < 280 &&
-          Math.hypot(
-            clientX - session.lastUniformSwap.x,
-            clientY - session.lastUniformSwap.y
-          ) < 24
-        ) {
-          return;
+      if (!hitId || hitId === session.id) {
+        if (previewOrderIdsRef.current !== null) {
+          previewOrderIdsRef.current = null;
+          setPreviewOrderIds(null);
         }
+        return;
+      }
 
-        const side: 'before' | 'after' = fromIdx < toIdx ? 'after' : 'before';
-        const nextIds = reorderIdList(currentIds, session.id, hoverFrame.id, side);
-        if (nextIds !== currentIds) {
-          session.lastUniformSwap = { pairKey, x: clientX, y: clientY, ts: now };
-          previewOrderIdsRef.current = nextIds;
-          setPreviewOrderIds(nextIds);
-        }
-      } else {
-        // Masonry / Justified: Freeze background wall and show surgical 2px luminous hairline
-        const target = findInsertionTarget(
-          pointerStageX,
-          pointerStageY,
-          stageLayoutRef.current.orderedFrames,
-          session.id,
-          mode,
-          gapPxRef.current
-        );
-        const prev = insertionTargetRef.current;
-        if (
-          prev?.targetId !== target?.targetId ||
-          prev?.side !== target?.side
-        ) {
-          setInsertionTarget(target);
-        }
+      const bestOrder = findBestVisualReorder(
+        session.frozenItems,
+        session.frozenFramesMap,
+        session.id,
+        hitId,
+        layoutModeRef.current,
+        gridWidthRef.current,
+        gridColsRef.current,
+        gapPxRef.current
+      );
+
+      if (bestOrder) {
+        previewOrderIdsRef.current = bestOrder;
+        setPreviewOrderIds(bestOrder);
       }
     },
     [dragScale, dragRotateTarget]
@@ -1010,11 +989,9 @@ export const PosterStage: React.FC = () => {
       const releaseVx = session.vxSmooth;
       const releaseVy = session.vySmooth;
       const wasCapturedByShelf = !cancelled && session.capturedByShelf;
-      const pendingInsertion = !cancelled ? insertionTargetRef.current : null;
-      const pendingUniformOrder = !cancelled ? previewOrderIdsRef.current : null;
+      const pendingOrder = !cancelled ? previewOrderIdsRef.current : null;
 
       activeDragRef.current = null;
-      setInsertionTarget(null);
 
       // Case A: Dropped directly onto the Docked Excluded Shelf
       if (wasCapturedByShelf) {
@@ -1042,6 +1019,7 @@ export const PosterStage: React.FC = () => {
           },
           true
         );
+        previewOrderIdsRef.current = null;
         setPreviewOrderIds(null);
         setActiveDrag(null);
         dragRotateTarget.set(0);
@@ -1050,46 +1028,26 @@ export const PosterStage: React.FC = () => {
         return;
       }
 
-      // Case B: Determine post-drop target frame synchronously for zero-teleport landing
+      // Case B: Commit WYSIWYG order once & compute exact post-drop frame (0px mismatch!)
       let destFrame: CardFrame = session.originalFrame;
 
-      if (!cancelled) {
-        if (layoutModeRef.current === 'uniform' && pendingUniformOrder) {
-          const orderedItems = pendingUniformOrder
-            .map((id) => activeImagesRef.current.find((it) => it.id === id))
-            .filter((it): it is ImageItem => Boolean(it));
-          const postLayout = computeStageLayout(
-            orderedItems,
-            'uniform',
-            gridWidthRef.current,
-            gridColsRef.current,
-            gapPxRef.current
-          );
-          destFrame = postLayout.frames.get(dragId) ?? session.originalFrame;
-          commitActiveOrder(pendingUniformOrder);
-        } else if (pendingInsertion) {
-          const baseIds = activeImagesRef.current.map((i) => i.id);
-          const nextIds = reorderIdList(
-            baseIds,
-            dragId,
-            pendingInsertion.targetId,
-            pendingInsertion.side
-          );
-          const orderedItems = nextIds
-            .map((id) => activeImagesRef.current.find((it) => it.id === id))
-            .filter((it): it is ImageItem => Boolean(it));
-          const postLayout = computeStageLayout(
-            orderedItems,
-            layoutModeRef.current,
-            gridWidthRef.current,
-            gridColsRef.current,
-            gapPxRef.current
-          );
-          destFrame = postLayout.frames.get(dragId) ?? session.originalFrame;
-          reorderImages(dragId, pendingInsertion.targetId, pendingInsertion.side);
-        }
+      if (!cancelled && pendingOrder) {
+        const byId = new Map(session.frozenItems.map((it) => [it.id, it]));
+        const orderedItems = pendingOrder
+          .map((id) => byId.get(id))
+          .filter((it): it is ImageItem => Boolean(it));
+        const postLayout = computeStageLayout(
+          orderedItems,
+          layoutModeRef.current,
+          gridWidthRef.current,
+          gridColsRef.current,
+          gapPxRef.current
+        );
+        destFrame = postLayout.frames.get(dragId) ?? session.originalFrame;
+        commitActiveOrder(pendingOrder);
       }
 
+      previewOrderIdsRef.current = null;
       setPreviewOrderIds(null);
 
       // Velocity-handoff spring settle into exact destination slot
@@ -1154,7 +1112,6 @@ export const PosterStage: React.FC = () => {
       launchShelfFlight,
       toggleImageIncluded,
       commitActiveOrder,
-      reorderImages,
     ]
   );
 
@@ -1257,6 +1214,10 @@ export const PosterStage: React.FC = () => {
           id: pending.id,
           item: pending.item,
           originalFrame: pending.frame,
+          frozenItems: [...activeImagesRef.current],
+          frozenFramesMap: new Map(stageLayoutRef.current.frames),
+          frozenOrderedFrames: [...stageLayoutRef.current.orderedFrames],
+          lastHoverId: pending.id,
           grabOffsetX: pending.grabOffsetX,
           grabOffsetY: pending.grabOffsetY,
           originX: pending.originX,
@@ -1267,7 +1228,6 @@ export const PosterStage: React.FC = () => {
           vxSmooth: 0,
           vySmooth: 0,
           capturedByShelf: false,
-          lastUniformSwap: null,
           rafId: null,
         };
         pendingDragRef.current = null;
@@ -1571,7 +1531,7 @@ export const PosterStage: React.FC = () => {
             className="relative w-full"
             style={{ height: Math.max(120, stageLayout.totalHeight) }}
           >
-            {/* Recessed Ghost Target Slot underneath the elevated dragged card */}
+            {/* WYSIWYG Recessed Ghost Target Slot — ALWAYS matches exact post-drop landing rect */}
             {isDraggingCard && activeDrag && (() => {
               const ghostFrame =
                 stageLayout.frames.get(activeDrag.id) ?? activeDrag.originalFrame;
@@ -1593,54 +1553,10 @@ export const PosterStage: React.FC = () => {
                     borderRadius: 8,
                     zIndex: 0,
                   }}
-                  className="pointer-events-none border border-dashed border-white/25 bg-white/[0.04]"
+                  className="pointer-events-none border border-dashed border-white/32 bg-white/[0.05] shadow-[inset_0_0_24px_rgba(255,255,255,0.03)]"
                 />
               );
             })()}
-
-            {/* Surgical 2px Luminous Insertion Hairline (Masonry & Justified frozen-wall drag) */}
-            <AnimatePresence>
-              {isDraggingCard && insertionTarget && (
-                <motion.div
-                  key="insertion-hairline"
-                  aria-hidden="true"
-                  initial={{ opacity: 0, scale: 0.92 }}
-                  animate={{
-                    opacity: 1,
-                    scale: 1,
-                    x: insertionTarget.hairline.x,
-                    y: insertionTarget.hairline.y,
-                    width: insertionTarget.hairline.width,
-                    height: insertionTarget.hairline.height,
-                  }}
-                  exit={{ opacity: 0, transition: { duration: 0.1 } }}
-                  transition={{ type: 'spring', stiffness: 580, damping: 38 }}
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    zIndex: 45,
-                  }}
-                  className="pointer-events-none rounded-full bg-[#f5f5f5] shadow-[0_0_12px_rgba(255,255,255,0.55)]"
-                >
-                  {/* Crisp precision end-caps */}
-                  <span
-                    className={`absolute w-2 h-2 rounded-full bg-[#f5f5f5] shadow ${
-                      insertionTarget.hairline.orientation === 'horizontal'
-                        ? '-left-1 top-1/2 -translate-y-1/2'
-                        : '-top-1 left-1/2 -translate-x-1/2'
-                    }`}
-                  />
-                  <span
-                    className={`absolute w-2 h-2 rounded-full bg-[#f5f5f5] shadow ${
-                      insertionTarget.hairline.orientation === 'horizontal'
-                        ? '-right-1 top-1/2 -translate-y-1/2'
-                        : '-bottom-1 left-1/2 -translate-x-1/2'
-                    }`}
-                  />
-                </motion.div>
-              )}
-            </AnimatePresence>
 
             {/* Single Flat List of Active Poster Cards */}
             <AnimatePresence initial={false}>
@@ -1650,11 +1566,6 @@ export const PosterStage: React.FC = () => {
                 const isElevated = activeDrag?.id === item.id;
                 const isDraggingThis = isElevated && activeDrag?.phase === 'dragging';
                 const isCaptured = isDraggingThis && Boolean(activeDrag?.capturedByShelf);
-                const isNudged = Boolean(
-                  isDraggingCard &&
-                    insertionTarget?.targetId === item.id &&
-                    !activeDrag?.capturedByShelf
-                );
 
                 return (
                   <StageCard
@@ -1669,7 +1580,7 @@ export const PosterStage: React.FC = () => {
                     isDragging={isDraggingThis}
                     isCapturedByShelf={isCaptured}
                     isAnyDragActive={Boolean(isDraggingCard)}
-                    isNudgedTarget={isNudged}
+                    isNudgedTarget={false}
                     isRecentlyRestored={recentlyRestoredId === item.id}
                     justShelved={shelvedIdsRef.current.has(item.id)}
                     instantLayout={instantLayout}

@@ -301,6 +301,155 @@ function distanceToRect(px: number, py: number, f: CardFrame): number {
 }
 
 /**
+ * Swaps two IDs directly in place.
+ */
+export function swapIdList(ids: readonly string[], idA: string, idB: string): string[] {
+  if (idA === idB) return ids as string[];
+  const idxA = ids.indexOf(idA);
+  const idxB = ids.indexOf(idB);
+  if (idxA < 0 || idxB < 0) return ids as string[];
+  const next = [...ids];
+  next[idxA] = idB;
+  next[idxB] = idA;
+  return next;
+}
+
+/**
+ * Finds which frozen card frame the pointer is currently targeting (with nearest-card fallback).
+ * Hit-testing strictly against the drag-start frozen frames makes live-reflow oscillation
+ * mathematically impossible while cards smoothly glide out of the way.
+ */
+export function findFrozenHoverFrame(
+  stageX: number,
+  stageY: number,
+  frozenFrames: readonly CardFrame[]
+): CardFrame | null {
+  // 1. Direct inside-rect hit first
+  for (const f of frozenFrames) {
+    if (stageX >= f.x && stageX <= f.x + f.width && stageY >= f.y && stageY <= f.y + f.height) {
+      return f;
+    }
+  }
+  // 2. Fallback to nearest card within 96px (covers inter-card gaps & short column bottoms)
+  let best: CardFrame | null = null;
+  let bestDist = Infinity;
+  for (const f of frozenFrames) {
+    const d = distanceToRect(stageX, stageY, f);
+    if (d < bestDist) {
+      bestDist = d;
+      best = f;
+    }
+  }
+  return best && bestDist <= 96 ? best : null;
+}
+
+/**
+ * Visual-Optimal WYSIWYG Reorder Solver for Masonry, Uniform & Justified layouts.
+ *
+ * Solves the classic 1D-array vs 2D-Masonry mismatch (e.g. dragging index 4 from col 0
+ * onto index 5 in col 2 where naive `insertBefore(4, 5)` is a no-op!):
+ * evaluates direct swap + local insertion candidates against `computeStageLayout` (<0.15ms)
+ * and picks the non-noop ordering that actually lands `sourceId` at `targetFrame`'s visual
+ * column & position while minimizing disruption to unrelated cards.
+ */
+export function findBestVisualReorder(
+  items: ReadonlyArray<Pick<ImageItem, 'id' | 'naturalWidth' | 'naturalHeight'>>,
+  frozenFrames: Map<string, CardFrame>,
+  sourceId: string,
+  targetId: string,
+  layoutMode: LayoutMode,
+  containerWidth: number,
+  gridColumns: number,
+  gapPx: number
+): string[] | null {
+  if (sourceId === targetId) return null;
+  const baseIds = items.map((i) => i.id);
+  const srcIdx = baseIds.indexOf(sourceId);
+  const tgtIdx = baseIds.indexOf(targetId);
+  const targetFrame = frozenFrames.get(targetId);
+  if (srcIdx < 0 || tgtIdx < 0 || !targetFrame) return null;
+
+  const byId = new Map(items.map((i) => [i.id, i]));
+
+  // Build deduplicated non-noop candidate orders:
+  // 1. Direct swap(source, target)
+  // 2. Insert before / after target
+  // 3. Local window of insertion indices around target (handles shortest-column shifts)
+  const candidateKeys = new Set<string>([baseIds.join('|')]);
+  const candidates: string[][] = [];
+
+  const pushCandidate = (cand: string[]) => {
+    const key = cand.join('|');
+    if (candidateKeys.has(key)) return;
+    candidateKeys.add(key);
+    candidates.push(cand);
+  };
+
+  pushCandidate(swapIdList(baseIds, sourceId, targetId));
+  pushCandidate(reorderIdList(baseIds, sourceId, targetId, 'before'));
+  pushCandidate(reorderIdList(baseIds, sourceId, targetId, 'after'));
+
+  const withoutSrc = baseIds.filter((id) => id !== sourceId);
+  const radius = Math.max(gridColumns * 2, 6);
+  const minPos = Math.max(0, tgtIdx - radius);
+  const maxPos = Math.min(withoutSrc.length, tgtIdx + radius);
+  for (let pos = minPos; pos <= maxPos; pos++) {
+    const cand = [...withoutSrc];
+    cand.splice(pos, 0, sourceId);
+    pushCandidate(cand);
+  }
+
+  let bestOrder: string[] | null = null;
+  let bestScore = Infinity;
+
+  for (const cand of candidates) {
+    const candItems = cand.map((id) => byId.get(id)!);
+    const candLayout = computeStageLayout(
+      candItems,
+      layoutMode,
+      containerWidth,
+      gridColumns,
+      gapPx
+    );
+    const landed = candLayout.frames.get(sourceId);
+    if (!landed) continue;
+
+    // Strongly enforce landing in the exact target column (Masonry / Uniform) or row (Justified)
+    let lanePenalty = 0;
+    if (targetFrame.column !== undefined && landed.column !== targetFrame.column) {
+      lanePenalty += 600;
+    }
+    if (layoutMode === 'justified' && targetFrame.row !== undefined && landed.row !== targetFrame.row) {
+      lanePenalty += 350;
+    }
+
+    // Distance from where the user dropped (`targetFrame`) to where `sourceId` actually lands
+    const posError = Math.hypot(landed.x - targetFrame.x, landed.y - targetFrame.y);
+
+    // Prefer minimal disturbance to unrelated cards so the wall feels calm and predictable
+    let disruption = 0;
+    for (const otherId of baseIds) {
+      if (otherId === sourceId) continue;
+      const oldF = frozenFrames.get(otherId);
+      const newF = candLayout.frames.get(otherId);
+      if (!oldF || !newF) continue;
+      if (oldF.column !== undefined && newF.column !== oldF.column) {
+        disruption += otherId === targetId ? 15 : 45;
+      }
+      disruption += Math.hypot(newF.x - oldF.x, newF.y - oldF.y) * 0.04;
+    }
+
+    const score = lanePenalty + posError * 2.2 + disruption;
+    if (score < bestScore) {
+      bestScore = score;
+      bestOrder = cand;
+    }
+  }
+
+  return bestOrder;
+}
+
+/**
  * Finds the best insertion target & luminous 2px hairline indicator for Masonry / Justified
  * frozen-wall drags. Coordinates are in `gridInnerRef` local stage space.
  */

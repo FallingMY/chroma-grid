@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeStageLayout,
+  findBestVisualReorder,
   findInsertionTarget,
   reorderIdList,
 } from '../stageLayout';
@@ -86,5 +87,50 @@ describe('reorderIdList & findInsertionTarget', () => {
     expect(hitJ?.targetId).toBe('c');
     expect(hitJ?.side).toBe('after');
     expect(hitJ?.hairline.orientation).toBe('vertical');
+  });
+
+  it('solves cross-column Masonry drop when source (idx 4, col 0) is dragged onto adjacent-index target (idx 5, col 2)', () => {
+    // Exact reproduction of the user-reported 6-poster Masonry screenshot:
+    // col0: Analogue (tall) + Solstice (idx 4)
+    // col1: Nocturne (wide) + Hyperdrive (wide)
+    // col2: Metro (tall) + Chroma cutout (idx 5)
+    const posterSet = [
+      { id: 'analogue', naturalWidth: 900, naturalHeight: 1120 },
+      { id: 'nocturne', naturalWidth: 1200, naturalHeight: 800 },
+      { id: 'metro', naturalWidth: 900, naturalHeight: 1120 },
+      { id: 'hyperdrive', naturalWidth: 1200, naturalHeight: 800 },
+      { id: 'solstice', naturalWidth: 1200, naturalHeight: 800 },
+      { id: 'chroma', naturalWidth: 1000, naturalHeight: 1000 },
+    ];
+    const initial = computeStageLayout(posterSet, 'masonry', 1000, 3, 14);
+    expect(initial.frames.get('solstice')?.column).toBe(0);
+    expect(initial.frames.get('chroma')?.column).toBe(2);
+
+    const bestOrder = findBestVisualReorder(
+      posterSet,
+      initial.frames,
+      'solstice',
+      'chroma',
+      'masonry',
+      1000,
+      3,
+      14
+    );
+    expect(bestOrder).not.toBeNull();
+
+    const byId = new Map(posterSet.map((i) => [i.id, i]));
+    const after = computeStageLayout(
+      bestOrder!.map((id) => byId.get(id)!),
+      'masonry',
+      1000,
+      3,
+      14
+    );
+
+    // Solstice MUST land in col 2 (Chroma's old spot) and Chroma moves cleanly to col 0!
+    expect(after.frames.get('solstice')?.column).toBe(2);
+    expect(after.frames.get('solstice')?.x).toBe(initial.frames.get('chroma')?.x);
+    expect(after.frames.get('solstice')?.y).toBe(initial.frames.get('chroma')?.y);
+    expect(after.frames.get('chroma')?.column).toBe(0);
   });
 });
