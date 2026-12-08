@@ -2,17 +2,42 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info, Loader2 } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
-import type { ExportProgress } from '@/types/project';
+import type { ExportProgress, ImportProgress } from '@/types/project';
 
 interface FloatingStatusProps {
   progress: ExportProgress;
+  importProgress?: ImportProgress;
   toast: { id: number; message: string; tone?: 'info' | 'success' | 'error' } | null;
 }
 
-export const FloatingStatus: React.FC<FloatingStatusProps> = ({ progress, toast }) => {
+export const FloatingStatus: React.FC<FloatingStatusProps> = ({
+  progress,
+  importProgress,
+  toast,
+}) => {
   const { t } = useI18n();
+  const activeBar = progress.active
+    ? {
+        key: 'export-progress',
+        label: t.status.exportingProgress(progress.current, progress.total),
+        current: progress.current,
+        total: progress.total,
+        currentName: progress.currentName,
+      }
+    : importProgress?.active
+      ? {
+          key: 'import-progress',
+          label: t.status.importingProgress(importProgress.current, importProgress.total),
+          current: importProgress.current,
+          total: importProgress.total,
+          currentName: importProgress.currentName,
+        }
+      : null;
+
   const pct =
-    progress.total > 0 ? Math.min(100, Math.round((progress.current / progress.total) * 100)) : 0;
+    activeBar && activeBar.total > 0
+      ? Math.min(100, Math.round((activeBar.current / activeBar.total) * 100))
+      : 0;
 
   return (
     <div
@@ -21,9 +46,9 @@ export const FloatingStatus: React.FC<FloatingStatusProps> = ({ progress, toast 
       className="fixed top-14 left-1/2 -translate-x-1/2 z-50 flex flex-col items-center gap-2 pointer-events-none"
     >
       <AnimatePresence>
-        {progress.active && (
+        {activeBar && (
           <motion.div
-            key="export-progress"
+            key={activeBar.key}
             initial={{ opacity: 0, y: -10, scale: 0.96 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: -8, scale: 0.96 }}
@@ -33,9 +58,7 @@ export const FloatingStatus: React.FC<FloatingStatusProps> = ({ progress, toast 
             <div className="flex items-center justify-between gap-3 text-[12px]">
               <div className="flex items-center gap-2 text-[#f0f0f0] min-w-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e5e5e5] shrink-0" />
-                <span className="truncate font-medium">
-                  {t.status.exportingProgress(progress.current, progress.total)}
-                </span>
+                <span className="truncate font-medium">{activeBar.label}</span>
               </div>
               <span className="font-mono text-[11px] text-[#b0b0b0] tabular-nums">{pct}%</span>
             </div>
@@ -46,15 +69,15 @@ export const FloatingStatus: React.FC<FloatingStatusProps> = ({ progress, toast 
                 transition={{ duration: 0.15 }}
               />
             </div>
-            {progress.currentName && (
+            {activeBar.currentName && (
               <p className="mt-1 text-[10px] font-mono text-[#9a9a9a] truncate">
-                {progress.currentName}
+                {activeBar.currentName}
               </p>
             )}
           </motion.div>
         )}
 
-        {toast && !progress.active && (
+        {toast && !activeBar && (
           <motion.div
             key={toast.id}
             initial={{ opacity: 0, y: -10, scale: 0.96 }}

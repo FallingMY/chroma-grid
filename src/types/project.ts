@@ -29,6 +29,13 @@ export interface ExportProgress {
   error?: string;
 }
 
+export interface ImportProgress {
+  active: boolean;
+  current: number;
+  total: number;
+  currentName: string;
+}
+
 export interface ImageItem {
   id: string;
   name: string;

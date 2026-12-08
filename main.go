@@ -3,11 +3,13 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 
@@ -116,6 +118,71 @@ func (b *NativeFileBridge) PickImportFiles(title, buttonLabel string) ([]string,
 		return []string{}, nil
 	}
 	return paths, nil
+}
+
+func isSupportedImageExt(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".png", ".jpg", ".jpeg", ".webp", ".avif", ".bmp":
+		return true
+	default:
+		return false
+	}
+}
+
+// ResolveImagePaths expands dropped files and directories into a deduplicated,
+// deterministically sorted list of supported image file paths (capped at 500 files).
+func (b *NativeFileBridge) ResolveImagePaths(paths []string) ([]string, error) {
+	const maxResolved = 500
+	seen := make(map[string]struct{}, len(paths))
+	out := make([]string, 0, len(paths))
+
+	addFile := func(p string) {
+		if len(out) >= maxResolved || !isSupportedImageExt(p) {
+			return
+		}
+		clean := filepath.Clean(p)
+		key := strings.ToLower(clean)
+		if _, exists := seen[key]; exists {
+			return
+		}
+		seen[key] = struct{}{}
+		out = append(out, clean)
+	}
+
+	for _, raw := range paths {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || len(out) >= maxResolved {
+			continue
+		}
+		info, err := os.Stat(trimmed)
+		if err != nil {
+			continue
+		}
+		if !info.IsDir() {
+			addFile(trimmed)
+			continue
+		}
+		_ = filepath.WalkDir(trimmed, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if len(out) >= maxResolved {
+				return fs.SkipAll
+			}
+			if d.IsDir() {
+				// Skip hidden dot-directories (e.g. .git)
+				if p != trimmed && strings.HasPrefix(d.Name(), ".") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			addFile(p)
+			return nil
+		})
+	}
+
+	sort.Strings(out)
+	return out, nil
 }
 
 // ReadLocalFileBase64 reads an image file from disk and returns its metadata and base64 payload.

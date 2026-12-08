@@ -18,6 +18,7 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
+import { getHostBridge } from '@/bridge/hostBridge';
 import { useProjectStore } from '@/store/useProjectStore';
 import { SegmentedControl } from './ui/SegmentedControl';
 
@@ -65,9 +66,11 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
   const hasImages = images.length > 0;
   const includedCount = images.filter((i) => i.includedInMatch).length;
 
-  const handleImportClick = async () => {
-    const handled = await importViaNativePicker();
-    if (!handled) {
+  // Synchronous Web file picker check prevents browser user-gesture loss
+  const handleImportClick = () => {
+    if (getHostBridge().capabilities.supportsNativeFilePicker) {
+      void importViaNativePicker();
+    } else {
       fileInputRef.current?.click();
     }
   };
@@ -123,7 +126,7 @@ export const HeaderToolbar: React.FC<HeaderToolbarProps> = ({
         <button
           type="button"
           disabled={loadingFiles}
-          onClick={() => void handleImportClick()}
+          onClick={handleImportClick}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[28px] rounded-lg bg-[#222] hover:bg-[#2c2c2c] border border-white/[0.1] text-[11px] font-medium text-[#f0f0f0] whitespace-nowrap shrink-0 disabled:opacity-50 transition-colors"
         >
           {loadingFiles ? (

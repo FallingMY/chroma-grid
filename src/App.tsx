@@ -47,11 +47,14 @@ export const App: React.FC = () => {
   const images = useProjectStore((s) => s.images);
   const inspectorOpen = useProjectStore((s) => s.inspectorOpen);
   const exportProgress = useProjectStore((s) => s.exportProgress);
+  const importProgress = useProjectStore((s) => s.importProgress);
   const lastExportOptions = useProjectStore((s) => s.lastExportOptions);
   const toast = useProjectStore((s) => s.toast);
   const runBatchExport = useProjectStore((s) => s.runBatchExport);
   const clearAllImages = useProjectStore((s) => s.clearAllImages);
+  const disposeAllResources = useProjectStore((s) => s.disposeAllResources);
   const loadDemoPack = useProjectStore((s) => s.loadDemoPack);
+  const importFiles = useProjectStore((s) => s.importFiles);
   const importLocalPaths = useProjectStore((s) => s.importLocalPaths);
   const showToast = useProjectStore((s) => s.showToast);
 
@@ -110,6 +113,62 @@ export const App: React.FC = () => {
     }
     setOnboardingMode('tour');
   };
+
+  // Global Ctrl/Cmd+V clipboard image paste + deterministic bitmap cleanup on pagehide
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (exportModalOpen || clearConfirmOpen || helpOpen || onboardingMode !== 'closed') return;
+      if (isInteractiveControl(e.target)) return;
+      const dt = e.clipboardData;
+      if (!dt) return;
+
+      const pastedFiles: File[] = [];
+      const now = new Date();
+      const stamp = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`;
+
+      if (dt.items && dt.items.length > 0) {
+        let idx = 1;
+        for (const item of Array.from(dt.items)) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const rawFile = item.getAsFile();
+            if (!rawFile) continue;
+            const ext = rawFile.type.split('/')[1]?.replace('jpeg', 'jpg') || 'png';
+            const cleanName =
+              rawFile.name && rawFile.name !== 'image.png'
+                ? rawFile.name
+                : `clipboard_${stamp}_${idx}.${ext}`;
+            idx += 1;
+            pastedFiles.push(
+              new File([rawFile], cleanName, {
+                type: rawFile.type || 'image/png',
+                lastModified: Date.now(),
+              })
+            );
+          }
+        }
+      } else if (dt.files && dt.files.length > 0) {
+        for (const f of Array.from(dt.files)) {
+          if (f.type.startsWith('image/')) pastedFiles.push(f);
+        }
+      }
+
+      if (pastedFiles.length > 0) {
+        e.preventDefault();
+        void importFiles(pastedFiles, undefined, { source: 'paste' });
+      }
+    };
+
+    const onPageHide = () => {
+      disposeAllResources();
+    };
+
+    window.addEventListener('paste', onPaste);
+    window.addEventListener('pagehide', onPageHide);
+    return () => {
+      window.removeEventListener('paste', onPaste);
+      window.removeEventListener('pagehide', onPageHide);
+    };
+  }, [exportModalOpen, clearConfirmOpen, helpOpen, onboardingMode, importFiles, disposeAllResources]);
 
   // Protect against accidental tab close / reload when images are loaded
   useEffect(() => {
@@ -281,7 +340,7 @@ export const App: React.FC = () => {
         onRestartTour={() => void handleRestartTourFromHelp()}
       />
 
-      <FloatingStatus progress={exportProgress} toast={toast} />
+      <FloatingStatus progress={exportProgress} importProgress={importProgress} toast={toast} />
     </div>
   );
 };

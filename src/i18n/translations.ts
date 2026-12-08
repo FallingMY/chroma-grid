@@ -292,6 +292,7 @@ export interface Translations {
   };
   status: {
     exportingProgress: (current: number, total: number) => string;
+    importingProgress: (current: number, total: number) => string;
   };
   toasts: {
     undone: string;
@@ -300,6 +301,8 @@ export interface Translations {
     decodeFailed: string;
     importedPartial: (ok: number, failed: number) => string;
     importedOk: (ok: number) => string;
+    pastedOk: (ok: number) => string;
+    duplicatesSkipped: (count: number) => string;
     demoLoaded: string;
     removed: (name: string) => string;
     cleared: (count: number) => string;
@@ -692,15 +695,18 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       privacyNote: '100% 本地离线运算，零图片上传；所有变换为确定性色彩空间映射，无 AI 重绘模糊。',
     },
     status: {
-      exportingProgress: (current, total) => `正在无损导出 ${current}/${total}`,
+      exportingProgress: (current, total) => `正在导出 ${current}/${total}`,
+      importingProgress: (current, total) => `正在导入 ${current}/${total}`,
     },
     toasts: {
       undone: '已撤销上一步操作',
       redone: '已重做操作',
       noValidImages: '未检测到有效图片文件（支持 PNG / JPG / WebP）',
       decodeFailed: '图片解码失败，请检查文件是否损坏',
-      importedPartial: (ok, failed) => `已导入 ${ok} 张素材，${failed} 个文件跳过或解码失败`,
-      importedOk: (ok) => `已导入 ${ok} 张素材`,
+      importedPartial: (ok, failed) => `已导入 ${ok} 张图片，${failed} 个文件跳过或无法读取`,
+      importedOk: (ok) => `已导入 ${ok} 张图片`,
+      pastedOk: (ok) => `已从剪贴板粘贴 ${ok} 张图片`,
+      duplicatesSkipped: (count) => `已跳过 ${count} 张已在画布中的重复图片`,
       demoLoaded: '已载入 6 张多场景海报测试图（含透明 PNG 抠图）',
       removed: (name) => `已移除 ${name}`,
       cleared: (count) => `已清空 ${count} 张图片`,
@@ -1095,15 +1101,18 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       privacyNote: '100% local & offline. Zero cloud uploads, zero AI pixel redrawing.',
     },
     status: {
-      exportingProgress: (current, total) => `Exporting losslessly ${current}/${total}`,
+      exportingProgress: (current, total) => `Exporting ${current}/${total}`,
+      importingProgress: (current, total) => `Importing ${current}/${total}`,
     },
     toasts: {
       undone: 'Undid last change',
       redone: 'Redid change',
       noValidImages: 'No valid image files found (PNG / JPG / WebP supported)',
       decodeFailed: 'Failed to decode images — please check file integrity',
-      importedPartial: (ok, failed) => `Imported ${ok} images (${failed} skipped or failed)`,
+      importedPartial: (ok, failed) => `Imported ${ok} images (${failed} skipped or unreadable)`,
       importedOk: (ok) => `Imported ${ok} images`,
+      pastedOk: (ok) => `Pasted ${ok} image${ok > 1 ? 's' : ''} from clipboard`,
+      duplicatesSkipped: (count) => `Skipped ${count} already-imported image${count > 1 ? 's' : ''}`,
       demoLoaded: 'Loaded 6 multi-scene demo assets (including transparent PNG cutout)',
       removed: (name) => `Removed ${name}`,
       cleared: (count) => `Cleared ${count} images`,

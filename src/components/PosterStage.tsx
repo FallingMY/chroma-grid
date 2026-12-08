@@ -17,7 +17,9 @@ import {
   Grid2x2Check,
   GripVertical,
 } from 'lucide-react';
+import { isMyGo } from 'mygo-runtime';
 import { useI18n } from '@/i18n/useI18n';
+import { getHostBridge } from '@/bridge/hostBridge';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { ImageItem, LayoutMode } from '@/types/project';
 import { GradedCanvas } from './GradedCanvas';
@@ -528,14 +530,18 @@ export const PosterStage: React.FC = () => {
     setIsFileDragging(false);
     if (!isExternalFileDrag(e)) return;
     e.preventDefault();
+    // Inside MyGo desktop runtime, native onFileDrop handles drops (with real paths & folder scan)
+    if (isMyGo()) return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      void importFiles(e.dataTransfer.files);
+      void importFiles(e.dataTransfer.files, undefined, { source: 'drop' });
     }
   };
 
-  const handleEmptyImportClick = async () => {
-    const handled = await importViaNativePicker();
-    if (!handled) {
+  // Synchronous check preserves browser user activation on Web
+  const handleEmptyImportClick = () => {
+    if (getHostBridge().capabilities.supportsNativeFilePicker) {
+      void importViaNativePicker();
+    } else {
       fileInputRef.current?.click();
     }
   };
@@ -642,7 +648,7 @@ export const PosterStage: React.FC = () => {
               <button
                 type="button"
                 disabled={loadingFiles}
-                onClick={() => void handleEmptyImportClick()}
+                onClick={handleEmptyImportClick}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[12px] font-semibold transition-colors"
               >
                 <Upload className="w-4 h-4" />

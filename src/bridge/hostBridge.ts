@@ -49,6 +49,7 @@ export interface HostBridge {
   readonly capabilities: HostCapabilities;
   pickExportDirectory(): Promise<DirectoryHandleRef | null>;
   pickImportFilePaths(): Promise<string[] | null>;
+  resolveImagePaths(paths: string[]): Promise<string[]>;
   readLocalFile(filePath: string): Promise<NativeLocalFile>;
   writeBinaryToDirectory(
     dir: DirectoryHandleRef,
@@ -151,6 +152,11 @@ class MyGoHostBridge implements HostBridge {
     return Array.isArray(paths) ? paths : [];
   }
 
+  async resolveImagePaths(paths: string[]): Promise<string[]> {
+    const resolved = await NativeFileBridge.resolveImagePaths(paths);
+    return Array.isArray(resolved) ? resolved : [];
+  }
+
   async readLocalFile(filePath: string): Promise<NativeLocalFile> {
     const payload = await NativeFileBridge.readLocalFileBase64(filePath);
     return {
@@ -242,6 +248,10 @@ class WebHostBridge implements HostBridge {
 
   async pickImportFilePaths(): Promise<string[] | null> {
     return null;
+  }
+
+  async resolveImagePaths(paths: string[]): Promise<string[]> {
+    return paths;
   }
 
   async readLocalFile(_filePath: string): Promise<NativeLocalFile> {

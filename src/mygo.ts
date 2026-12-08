@@ -82,6 +82,11 @@ export const NativeFileBridge = {
   pickImportFiles: bind<[string, string], string[]>("NativeFileBridge.PickImportFiles", (title: string, buttonLabel: string) => [title, buttonLabel]),
   /** ReadLocalFileBase64 reads an image file from disk and returns its metadata and base64 payload. */
   readLocalFileBase64: bind<[string], LocalFilePayload>("NativeFileBridge.ReadLocalFileBase64", (filePath: string) => [filePath]),
+  /**
+   * ResolveImagePaths expands dropped files and directories into a deduplicated,
+   * deterministically sorted list of supported image file paths (capped at 500 files).
+   */
+  resolveImagePaths: bind<[string[]], string[]>("NativeFileBridge.ResolveImagePaths", (paths: string[]) => [paths]),
   runtimeInfo: bind<[], RuntimeInfo>("NativeFileBridge.RuntimeInfo", () => []),
   /**
    * SaveBase64File prompts a native OS Save dialog and writes binary data directly to disk.

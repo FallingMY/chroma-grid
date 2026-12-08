@@ -37,6 +37,7 @@ import type {
   ExportOptions,
   ExportProgress,
   ImageItem,
+  ImportProgress,
   LayoutMode,
   ProjectPreset,
 } from '@/types/project';
@@ -79,6 +80,7 @@ interface ProjectStore {
   inspectorOpen: boolean;
   inspectorTab: 'stage1' | 'stage2' | 'stage3';
   loadingFiles: boolean;
+  importProgress: ImportProgress;
   reanalyzingImageId: string | null;
   lastExportOptions: ExportOptions;
   exportProgress: ExportProgress;
@@ -99,12 +101,17 @@ interface ProjectStore {
   getEffectiveMappingsForImage: (id: string) => SwatchMapping[];
 
   // Actions
-  importFiles: (files: FileList | File[], sourcePaths?: Array<string | undefined>) => Promise<void>;
+  importFiles: (
+    files: FileList | File[],
+    sourcePaths?: Array<string | undefined>,
+    opts?: { source?: 'paste' | 'picker' | 'drop' }
+  ) => Promise<void>;
   importLocalPaths: (paths: string[]) => Promise<void>;
   importViaNativePicker: () => Promise<boolean>;
   loadDemoPack: () => Promise<void>;
   removeImage: (id: string) => void;
   clearAllImages: () => void;
+  disposeAllResources: () => void;
   reorderImages: (sourceId: string, targetId: string) => void;
   restoreAllExcluded: () => void;
 
@@ -370,6 +377,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   inspectorOpen: true,
   inspectorTab: 'stage2',
   loadingFiles: false,
+  importProgress: {
+    active: false,
+    current: 0,
+    total: 0,
+    currentName: '',
+  },
   reanalyzingImageId: null,
   lastExportOptions: {
     format: 'auto',
@@ -491,7 +504,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     get().showToast(getTranslations().toasts.redone, 'info');
   },
 
-  importFiles: async (fileList, sourcePaths) => {
+  importFiles: async (fileList, sourcePaths, opts) => {
     const t = getTranslations().toasts;
     const allFiles = Array.from(fileList);
     const entries: Array<{ file: File; sourcePath?: string }> = [];
@@ -507,14 +520,33 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       return;
     }
 
-    set({ loadingFiles: true });
+    set({
+      loadingFiles: true,
+      importProgress: {
+        active: entries.length > 1,
+        current: 0,
+        total: entries.length,
+        currentName: entries[0]?.file.name ?? '',
+      },
+    });
     const renderer = getChromaRenderer();
     const kCount = get().paletteConfig.kCount;
     const newItems: ImageItem[] = [];
     const failedNames: string[] = [];
 
     try {
-      for (const { file, sourcePath } of entries) {
+      for (let i = 0; i < entries.length; i++) {
+        const { file, sourcePath } = entries[i];
+        if (entries.length > 1) {
+          set({
+            importProgress: {
+              active: true,
+              current: i + 1,
+              total: entries.length,
+              currentName: file.name,
+            },
+          });
+        }
         try {
           const loaded = await loadImageFile(file, 1024);
           const id = uid();
@@ -566,26 +598,50 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       ensureGlobalLutSynced(get().globalGrade);
       rebakeAllImageLutsImmediate(get, set);
       const totalFailed = failedNames.length + skippedUnsupported;
-      if (totalFailed > 0) {
+      if (opts?.source === 'paste') {
+        get().showToast(t.pastedOk(newItems.length), 'success');
+      } else if (totalFailed > 0) {
         get().showToast(t.importedPartial(newItems.length, totalFailed), 'info');
       } else {
         get().showToast(t.importedOk(newItems.length), 'success');
       }
     } finally {
-      set({ loadingFiles: false });
+      set({
+        loadingFiles: false,
+        importProgress: { active: false, current: 0, total: 0, currentName: '' },
+      });
     }
   },
 
   importLocalPaths: async (paths) => {
-    const validPaths = paths.filter((p) => /\.(png|jpe?g|webp|avif|bmp)$/i.test(p));
-    if (validPaths.length === 0) return;
-
     const bridge = getHostBridge();
+    const expanded = await bridge.resolveImagePaths(paths);
+    if (expanded.length === 0) {
+      get().showToast(getTranslations().toasts.noValidImages, 'error');
+      return;
+    }
+
+    // Deduplicate paths already loaded in this session
+    const existingSet = new Set(
+      get()
+        .images.map((img) => img.sourcePath?.toLowerCase())
+        .filter((p): p is string => Boolean(p))
+    );
+    const uniquePaths = expanded.filter((p) => !existingSet.has(p.toLowerCase()));
+    const skippedDuplicates = expanded.length - uniquePaths.length;
+
+    if (uniquePaths.length === 0) {
+      if (skippedDuplicates > 0) {
+        get().showToast(getTranslations().toasts.duplicatesSkipped(skippedDuplicates), 'info');
+      }
+      return;
+    }
+
     set({ loadingFiles: true });
     const files: File[] = [];
     const resolvedPaths: string[] = [];
     try {
-      for (const p of validPaths) {
+      for (const p of uniquePaths) {
         try {
           const local = await bridge.readLocalFile(p);
           const file = new File([local.bytes as unknown as BlobPart], local.name, {
@@ -598,7 +654,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         }
       }
       if (files.length > 0) {
-        await get().importFiles(files, resolvedPaths);
+        await get().importFiles(files, resolvedPaths, { source: 'drop' });
       } else {
         get().showToast(getTranslations().toasts.decodeFailed, 'error');
       }
@@ -692,6 +748,21 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
     if (count > 0) {
       get().showToast(getTranslations().toasts.cleared(count), 'info');
+    }
+  },
+
+  disposeAllResources: () => {
+    const state = get();
+    const renderer = getChromaRenderer();
+    for (const timer of stage1Timers.values()) clearTimeout(timer);
+    stage1Timers.clear();
+    for (const img of state.images) {
+      renderer.removeImage(img.id);
+      try {
+        img.proxyBitmap.close();
+      } catch {
+        // ignore
+      }
     }
   },
 
