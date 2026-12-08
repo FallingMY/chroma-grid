@@ -140,6 +140,8 @@ export interface Translations {
     restoreToStage: string;
     parkedRefSub: string;
     parkedRefPillTitle: (name: string) => string;
+    dropToShelve: string;
+    dropToShelveActive: string;
   };
   inspector: {
     noSelection: string;
@@ -527,6 +529,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       restoreToStage: '放回画布',
       parkedRefSub: '仅作参考 · 不占画布 · 不导出',
       parkedRefPillTitle: (name) => `当前参考图（已搁置）：${name} — 点击查看对比`,
+      dropToShelve: '拖到此处搁置',
+      dropToShelveActive: '松开即搁置',
     },
     inspector: {
       noSelection: '未选择图片',
@@ -975,6 +979,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       restoreToStage: 'Restore to Canvas',
       parkedRefSub: 'Ref Only · Off-grid · Not exported',
       parkedRefPillTitle: (name) => `Active Reference (Shelved): ${name} — Click to inspect`,
+      dropToShelve: 'Drop here to shelve',
+      dropToShelveActive: 'Release to shelve',
     },
     inspector: {
       noSelection: 'No image selected',

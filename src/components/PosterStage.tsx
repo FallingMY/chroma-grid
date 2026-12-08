@@ -1,5 +1,13 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AnimatePresence,
+  animate,
+  motion,
+  useMotionValue,
+  useReducedMotion,
+  useSpring,
+  type MotionValue,
+} from 'motion/react';
 import {
   Upload,
   Sparkles,
@@ -24,155 +32,40 @@ import { isMyGo } from 'mygo-runtime';
 import { useI18n } from '@/i18n/useI18n';
 import { getHostBridge } from '@/bridge/hostBridge';
 import { useProjectStore } from '@/store/useProjectStore';
-import type { ImageItem, LayoutMode } from '@/types/project';
+import type { ImageItem } from '@/types/project';
 import { GradedCanvas } from './GradedCanvas';
 import { BitmapThumb } from './ui/BitmapThumb';
+import {
+  computeStageLayout,
+  findInsertionTarget,
+  findUniformHoverTarget,
+  reorderIdList,
+  type CardFrame,
+  type InsertionTarget,
+} from './stage/stageLayout';
+import {
+  FlightGhostLayer,
+  captureGradedCardSnapshot,
+  type FlightGhost,
+} from './stage/FlightGhostLayer';
 
-const CARD_DRAG_MIME = 'application/x-chromagrid-card';
+const LAYOUT_SPRING = {
+  type: 'spring' as const,
+  stiffness: 420,
+  damping: 38,
+  mass: 0.9,
+};
 
-function getClampedAspect(item: ImageItem): number {
-  const raw = item.naturalWidth / Math.max(1, item.naturalHeight);
-  return Math.max(0.25, Math.min(4, raw));
-}
+const INSTANT_TRANSITION = { duration: 0 };
 
-/**
- * Shortest-Column Multi-Track Flex Masonry distributor.
- * Deterministically places each image in the column with the smallest accumulated
- * relative height sum(1 / clampedAspect) so every column stays balanced with zero gaps.
- */
-function buildMasonryColumns(images: ImageItem[], columnCount: number): ImageItem[][] {
-  const cols = Math.max(1, Math.floor(columnCount));
-  const buckets: ImageItem[][] = Array.from({ length: cols }, () => []);
-  const heights: number[] = Array.from({ length: cols }, () => 0);
+const EXIT_DELETE_TRANSITION = {
+  duration: 0.16,
+  ease: [0.23, 1, 0.32, 1] as const,
+};
 
-  for (const item of images) {
-    let shortestIdx = 0;
-    let shortestHeight = heights[0];
-    for (let c = 1; c < cols; c++) {
-      if (heights[c] < shortestHeight - 1e-6) {
-        shortestHeight = heights[c];
-        shortestIdx = c;
-      }
-    }
-    buckets[shortestIdx].push(item);
-    heights[shortestIdx] += 1 / getClampedAspect(item);
-  }
-
-  return buckets;
-}
-
-interface JustifiedRowEntry {
-  item: ImageItem;
-  width: number;
-  height: number;
-}
-
-/**
- * Exact Justified Row Solver using measured containerWidth.
- * Computes exact pixel width/height per card matching each image's natural aspect ratio
- * with 0px internal letterboxing or horizontal gaps on complete rows, while keeping
- * the final incomplete row at natural targetRowHeight without distorting/stretching.
- */
-function buildJustifiedRows(
-  images: ImageItem[],
-  containerWidth: number,
-  gapPx: number
-): JustifiedRowEntry[][] {
-  if (images.length === 0) return [];
-  const safeWidth = Math.max(240, Math.floor(containerWidth));
-  const targetRowHeight = safeWidth < 640 ? 190 : safeWidth < 960 ? 220 : 250;
-  const minRowH = 140;
-  const maxRowH = 420;
-
-  const rows: JustifiedRowEntry[][] = [];
-  let pending: Array<{ item: ImageItem; aspect: number }> = [];
-  let sumAspect = 0;
-
-  const finalizeCompleteRow = (rowItems: Array<{ item: ImageItem; aspect: number }>, aspectSum: number) => {
-    const k = rowItems.length;
-    if (k === 0) return;
-    const totalGap = (k - 1) * gapPx;
-    const availableW = Math.max(80, safeWidth - totalGap);
-    const rawH = availableW / Math.max(0.01, aspectSum);
-
-    if (k === 1) {
-      const w = safeWidth;
-      const h = Math.max(60, Math.min(maxRowH, Math.round(w / rowItems[0].aspect)));
-      rows.push([{ item: rowItems[0].item, width: w, height: h }]);
-      return;
-    }
-
-    const clampedH = Math.max(minRowH, Math.min(maxRowH, rawH));
-    const exactFit = Math.abs(clampedH - rawH) < 0.05;
-    const rowH = Math.round(clampedH);
-    const entries: JustifiedRowEntry[] = [];
-    let usedW = 0;
-
-    for (let i = 0; i < k; i++) {
-      const entry = rowItems[i];
-      if (i === k - 1 && exactFit) {
-        const remaining = Math.max(40, safeWidth - totalGap - usedW);
-        entries.push({ item: entry.item, width: remaining, height: rowH });
-      } else {
-        const w = Math.max(40, Math.floor(clampedH * entry.aspect));
-        usedW += w;
-        entries.push({ item: entry.item, width: w, height: rowH });
-      }
-    }
-    rows.push(entries);
-  };
-
-  for (const item of images) {
-    const aspect = getClampedAspect(item);
-    pending.push({ item, aspect });
-    sumAspect += aspect;
-
-    const totalGap = (pending.length - 1) * gapPx;
-    const projectedWidth = sumAspect * targetRowHeight + totalGap;
-
-    if (projectedWidth >= safeWidth) {
-      const rawH = (safeWidth - totalGap) / sumAspect;
-      // If adding this item crushes the row below minRowH, finalize previous items first
-      if (rawH < minRowH && pending.length > 1) {
-        const overflow = pending.pop()!;
-        const prevSum = sumAspect - overflow.aspect;
-        finalizeCompleteRow(pending, prevSum);
-        pending = [overflow];
-        sumAspect = overflow.aspect;
-        // If the single overflow item itself spans the full width, emit it immediately
-        if (overflow.aspect * targetRowHeight >= safeWidth) {
-          finalizeCompleteRow(pending, sumAspect);
-          pending = [];
-          sumAspect = 0;
-        }
-      } else {
-        finalizeCompleteRow(pending, sumAspect);
-        pending = [];
-        sumAspect = 0;
-      }
-    }
-  }
-
-  // Final incomplete row: preserve exact aspect ratios at targetRowHeight (never stretch!)
-  if (pending.length > 0) {
-    const totalGap = (pending.length - 1) * gapPx;
-    const naturalTotalW = sumAspect * targetRowHeight + totalGap;
-    if (naturalTotalW > safeWidth) {
-      finalizeCompleteRow(pending, sumAspect);
-    } else {
-      const rowH = Math.round(targetRowHeight);
-      rows.push(
-        pending.map((entry) => ({
-          item: entry.item,
-          width: Math.max(40, Math.round(targetRowHeight * entry.aspect)),
-          height: rowH,
-        }))
-      );
-    }
-  }
-
-  return rows;
-}
+const MAX_SPRING_CARDS = 36;
+const DRAG_ACTIVATION_PX = 6;
+const MAX_CONCURRENT_FLIGHTS = 8;
 
 /**
  * In-place two-step delete button:
@@ -197,8 +90,12 @@ const InlineConfirmDeleteButton: React.FC<{
     <motion.button
       layout
       type="button"
-      aria-label={armed ? `${t.stage.confirmRemove}: ${itemName}` : `${t.stage.removeImage}: ${itemName}`}
+      data-no-drag="true"
+      aria-label={
+        armed ? `${t.stage.confirmRemove}: ${itemName}` : `${t.stage.removeImage}: ${itemName}`
+      }
       title={armed ? t.stage.confirmRemove : t.stage.removeImage}
+      onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => {
         e.stopPropagation();
         if (armed) {
@@ -232,280 +129,491 @@ interface CardMenuState {
   y: number;
 }
 
-interface ImageCardProps {
-  item: ImageItem;
-  isSelected: boolean;
-  isReference: boolean;
-  isDraggingSelf: boolean;
-  isInternalDragActive: () => boolean;
-  showChecker: boolean;
-  layoutMode: LayoutMode;
-  justifiedSize?: { width: number; height: number };
-  onDragStartCard: (id: string) => void;
-  onDragEndCard: () => void;
-  onDropOnCard: (targetId: string, sourceId: string | null) => void;
-  onOpenCardMenu: (imageId: string, x: number, y: number) => void;
+interface ActiveDragState {
+  id: string;
+  phase: 'dragging' | 'settling';
+  originX: number;
+  originY: number;
+  originalFrame: CardFrame;
+  capturedByShelf: boolean;
 }
 
-const ImageCard: React.FC<ImageCardProps> = ({
-  item,
-  isSelected,
-  isReference,
-  isDraggingSelf,
-  isInternalDragActive,
-  showChecker,
-  layoutMode,
-  justifiedSize,
-  onDragStartCard,
-  onDragEndCard,
-  onDropOnCard,
-  onOpenCardMenu,
-}) => {
-  const { t } = useI18n();
-  const [holdOriginal, setHoldOriginal] = useState(false);
-  const [dragOver, setDragOver] = useState(false);
+interface StageCardProps {
+  item: ImageItem;
+  frame: CardFrame;
+  isSelected: boolean;
+  isReference: boolean;
+  isElevated: boolean;
+  isDragging: boolean;
+  isCapturedByShelf: boolean;
+  isAnyDragActive: boolean;
+  isNudgedTarget: boolean;
+  isRecentlyRestored: boolean;
+  justShelved: boolean;
+  instantLayout: boolean;
+  showChecker: boolean;
+  dragOrigin: { x: number; y: number } | null;
+  dragX: MotionValue<number>;
+  dragY: MotionValue<number>;
+  dragScale: MotionValue<number>;
+  dragRotate: MotionValue<number>;
+  onCardPointerDown: (e: React.PointerEvent<HTMLDivElement>, item: ImageItem, frame: CardFrame) => void;
+  onCardClick: (id: string) => void;
+  onCardDoubleClick: (id: string) => void;
+  onOpenCardMenu: (imageId: string, x: number, y: number) => void;
+  onShelveCard: (item: ImageItem, cardEl: HTMLElement | null) => void;
+  onSetReference: (id: string) => void;
+  onRemoveCard: (id: string) => void;
+}
 
-  const selectImage = useProjectStore((s) => s.selectImage);
-  const setFocusedImage = useProjectStore((s) => s.setFocusedImage);
-  const setReferenceImage = useProjectStore((s) => s.setReferenceImage);
-  const toggleImageIncluded = useProjectStore((s) => s.toggleImageIncluded);
-  const removeImage = useProjectStore((s) => s.removeImage);
+const StageCard: React.FC<StageCardProps> = React.memo(
+  ({
+    item,
+    frame,
+    isSelected,
+    isReference,
+    isElevated,
+    isDragging,
+    isCapturedByShelf,
+    isAnyDragActive,
+    isNudgedTarget,
+    isRecentlyRestored,
+    justShelved,
+    instantLayout,
+    showChecker,
+    dragOrigin,
+    dragX,
+    dragY,
+    dragScale,
+    dragRotate,
+    onCardPointerDown,
+    onCardClick,
+    onCardDoubleClick,
+    onOpenCardMenu,
+    onShelveCard,
+    onSetReference,
+    onRemoveCard,
+  }) => {
+    const { t } = useI18n();
+    const cardRef = useRef<HTMLDivElement>(null);
+    const [holdOriginal, setHoldOriginal] = useState(false);
 
-  const isCardDragEvent = (e: React.DragEvent) =>
-    isInternalDragActive() || e.dataTransfer.types.includes(CARD_DRAG_MIME);
+    // Permanent per-card MotionValues from mount to unmount:
+    // eliminates Framer Motion mid-lifecycle style/animate conflicts so X, Y, scale (1.032)
+    // and pendulum rotate track 1:1 in all 2D directions with 0 React re-renders.
+    const cardX = useMotionValue(frame.x);
+    const cardY = useMotionValue(frame.y + 12);
+    const cardScale = useMotionValue(0.92);
+    const cardRotate = useMotionValue(0);
+    const hasMountedRef = useRef(false);
 
-  const cardStyle: React.CSSProperties =
-    layoutMode === 'justified' && justifiedSize
-      ? {
-          width: `${justifiedSize.width}px`,
-          height: `${justifiedSize.height}px`,
+    // Subtle 280ms amber ring pulse whenever a card newly becomes REF (no pixel fade)
+    const prevRefState = useRef(isReference);
+    const [refPulse, setRefPulse] = useState(false);
+    useEffect(() => {
+      if (isReference && !prevRefState.current) {
+        setRefPulse(true);
+        const timer = setTimeout(() => setRefPulse(false), 320);
+        prevRefState.current = isReference;
+        return () => clearTimeout(timer);
+      }
+      prevRefState.current = isReference;
+    }, [isReference]);
+
+    // Drive resting layout coordinates & nudge scale whenever NOT elevated
+    useEffect(() => {
+      if (isElevated) return;
+      const targetScale = isNudgedTarget ? 0.985 : 1;
+
+      if (!hasMountedRef.current) {
+        hasMountedRef.current = true;
+        if (instantLayout) {
+          cardX.set(frame.x);
+          cardY.set(frame.y);
+          cardScale.set(targetScale);
+          cardRotate.set(0);
+        } else {
+          cardX.set(frame.x);
+          animate(cardY, frame.y, LAYOUT_SPRING);
+          animate(cardScale, targetScale, LAYOUT_SPRING);
+          cardRotate.set(0);
         }
-      : {
-          aspectRatio: `${item.naturalWidth} / ${item.naturalHeight}`,
-        };
+        return;
+      }
 
-  return (
-    <div
-      tabIndex={0}
-      role="group"
-      aria-label={`${item.name}${isReference ? t.stage.cardRefAria : ''}${isSelected ? t.stage.cardSelectedAria : ''}`}
-      draggable
-      onDragStart={(e) => {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData(CARD_DRAG_MIME, item.id);
-        onDragStartCard(item.id);
-      }}
-      onDragEnd={() => {
-        setDragOver(false);
-        onDragEndCard();
-      }}
-      onDragOver={(e) => {
-        if (!isCardDragEvent(e)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        e.dataTransfer.dropEffect = 'move';
-        if (!dragOver) setDragOver(true);
-      }}
-      onDragLeave={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
-          setDragOver(false);
+      if (instantLayout) {
+        cardX.set(frame.x);
+        cardY.set(frame.y);
+        cardScale.set(targetScale);
+        cardRotate.set(0);
+      } else {
+        animate(cardX, frame.x, LAYOUT_SPRING);
+        animate(cardY, frame.y, LAYOUT_SPRING);
+        animate(cardScale, targetScale, { type: 'spring', stiffness: 460, damping: 35 });
+        if (Math.abs(cardRotate.get()) > 0.001) {
+          animate(cardRotate, 0, { type: 'spring', stiffness: 460, damping: 35 });
         }
-      }}
-      onDrop={(e) => {
-        if (!isCardDragEvent(e)) return;
-        e.preventDefault();
-        e.stopPropagation();
-        setDragOver(false);
-        const sourceId = e.dataTransfer.getData(CARD_DRAG_MIME) || null;
-        onDropOnCard(item.id, sourceId);
-      }}
-      onClick={() => selectImage(item.id)}
-      onDoubleClick={() => setFocusedImage(item.id)}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        selectImage(item.id);
-        onOpenCardMenu(item.id, e.clientX, e.clientY);
-      }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === 'Enter') {
+      }
+    }, [
+      isElevated,
+      frame.x,
+      frame.y,
+      isNudgedTarget,
+      instantLayout,
+      cardX,
+      cardY,
+      cardScale,
+      cardRotate,
+    ]);
+
+    // Pipe shared drag MotionValues directly into this card while elevated (0 React re-renders!)
+    useEffect(() => {
+      if (!isElevated) return;
+      cardX.set(dragX.get());
+      cardY.set(dragY.get());
+      cardScale.set(dragScale.get());
+      cardRotate.set(dragRotate.get());
+
+      const unsubX = dragX.on('change', (v) => cardX.set(v));
+      const unsubY = dragY.on('change', (v) => cardY.set(v));
+      const unsubS = dragScale.on('change', (v) => cardScale.set(v));
+      const unsubR = dragRotate.on('change', (v) => cardRotate.set(v));
+
+      return () => {
+        unsubX();
+        unsubY();
+        unsubS();
+        unsubR();
+      };
+    }, [isElevated, dragX, dragY, dragScale, dragRotate, cardX, cardY, cardScale, cardRotate]);
+
+    const positionTransition = instantLayout ? INSTANT_TRANSITION : LAYOUT_SPRING;
+    const showControls = !isAnyDragActive && !isElevated;
+
+    return (
+      <motion.div
+        ref={cardRef}
+        data-stage-card-id={item.id}
+        tabIndex={0}
+        role="group"
+        aria-label={`${item.name}${isReference ? t.stage.cardRefAria : ''}${isSelected ? t.stage.cardSelectedAria : ''}`}
+        initial={{
+          width: frame.width,
+          height: frame.height,
+          opacity: 0,
+        }}
+        animate={{
+          width: frame.width,
+          height: frame.height,
+          opacity: 1,
+        }}
+        exit={
+          justShelved
+            ? { opacity: 0, transition: { duration: 0.04 } }
+            : { opacity: 0, scale: 0.9, transition: EXIT_DELETE_TRANSITION }
+        }
+        transition={positionTransition}
+        style={{
+          position: 'absolute',
+          top: 0,
+          left: 0,
+          borderRadius: 8,
+          x: cardX,
+          y: cardY,
+          scale: cardScale,
+          rotate: cardRotate,
+          zIndex: isElevated ? 50 : isSelected ? 4 : 1,
+          pointerEvents: isElevated ? 'none' : 'auto',
+          transformOrigin:
+            isElevated && dragOrigin
+              ? `${dragOrigin.x * 100}% ${dragOrigin.y * 100}%`
+              : '50% 50%',
+          willChange: isElevated ? 'transform' : undefined,
+        }}
+        onPointerDown={(e) => onCardPointerDown(e, item, frame)}
+        onClick={() => onCardClick(item.id)}
+        onDoubleClick={() => onCardDoubleClick(item.id)}
+        onContextMenu={(e) => {
           e.preventDefault();
-          setFocusedImage(item.id);
-        }
-      }}
-      className={`group relative rounded-lg overflow-hidden cursor-grab active:cursor-grabbing transition-[box-shadow,opacity] duration-150 ${
-        layoutMode === 'justified' ? 'shrink-0' : 'w-full'
-      } ${isDraggingSelf ? 'opacity-40 scale-[0.99]' : !item.includedInMatch ? 'opacity-50' : ''} ${
-        dragOver
-          ? 'ring-2 ring-white shadow-[0_0_0_4px_rgba(255,255,255,0.22)]'
-          : isReference
-            ? 'ring-2 ring-[#e5a93c] shadow-[0_0_0_1px_rgba(229,169,60,0.4)]'
-            : isSelected
-              ? 'ring-2 ring-white/85 shadow-xl'
-              : 'ring-1 ring-white/[0.08] hover:ring-white/25'
-      }`}
-      style={cardStyle}
-    >
-      <div
-        className={`w-full h-full ${
-          item.hasAlpha && showChecker ? 'alpha-checkerboard' : ''
+          onCardClick(item.id);
+          onOpenCardMenu(item.id, e.clientX, e.clientY);
+        }}
+        onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return;
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            onCardDoubleClick(item.id);
+          }
+        }}
+        className={`group overflow-hidden select-none transition-shadow duration-150 ${
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        } ${
+          isElevated
+            ? isCapturedByShelf
+              ? 'shadow-[0_18px_40px_rgba(0,0,0,0.75)] ring-2 ring-white/55'
+              : 'shadow-[0_24px_52px_-10px_rgba(0,0,0,0.78),0_0_0_1px_rgba(255,255,255,0.22)]'
+            : isReference
+              ? refPulse
+                ? 'ring-2 ring-[#e5a93c] shadow-[0_0_0_5px_rgba(229,169,60,0.38)]'
+                : 'ring-2 ring-[#e5a93c] shadow-[0_0_0_1px_rgba(229,169,60,0.4)]'
+              : isRecentlyRestored
+                ? 'ring-2 ring-white/90 shadow-[0_0_0_6px_rgba(255,255,255,0.22)]'
+                : isSelected
+                  ? 'ring-2 ring-white/85 shadow-xl'
+                  : 'ring-1 ring-white/[0.08] hover:ring-white/25'
         }`}
       >
-        <GradedCanvas
-          imageId={item.id}
-          naturalWidth={item.naturalWidth}
-          naturalHeight={item.naturalHeight}
-          bypass={holdOriginal}
-          maxDimension={layoutMode === 'masonry' ? 960 : 880}
-        />
-      </div>
-
-      {/* Top-Left Badges */}
-      <div className="absolute top-2 left-2 flex items-center gap-1.5 pointer-events-none">
-        {isReference && (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-bold tracking-wider shadow">
-            <Star className="w-2.5 h-2.5 fill-current" />
-            {t.common.refBadge}
-          </span>
-        )}
-        {item.hasAlpha && (
-          <span className="px-1.5 py-0.5 rounded bg-black/70 backdrop-blur-sm border border-white/15 text-[9px] font-mono text-[#e5e5e5]">
-            {t.common.alphaTag}
-          </span>
-        )}
-        {holdOriginal && (
-          <span className="px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-semibold">
-            {t.common.original}
-          </span>
-        )}
-        {!item.includedInMatch && (
-          <span className="px-1.5 py-0.5 rounded bg-black/80 text-[#cccccc] text-[10px]">
-            {t.common.excluded}
-          </span>
-        )}
-      </div>
-
-      {/* Top-Right Isolated In-Place Two-Step Delete (Physically separated from bottom creative controls) */}
-      <div
-        className={`absolute top-2 right-2 z-10 transition-opacity duration-150 ${
-          isSelected
-            ? 'opacity-100'
-            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-        }`}
-        onClick={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-      >
-        <InlineConfirmDeleteButton
-          itemName={item.name}
-          onConfirm={() => removeImage(item.id)}
-        />
-      </div>
-
-      {/* Compact Bottom Action Capsule — 4 core creative actions + overflow menu (never wraps awkwardly) */}
-      <div
-        className={`absolute bottom-8 right-2 flex items-center gap-1 p-1 rounded-lg bg-black/72 backdrop-blur-md border border-white/12 shadow-lg transition-opacity duration-150 ${
-          isSelected
-            ? 'opacity-100'
-            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-        }`}
-        onClick={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
-      >
-        <button
-          type="button"
-          aria-label={`${t.stage.setAsRef}: ${item.name}`}
-          aria-pressed={isReference}
-          onClick={() => setReferenceImage(item.id)}
-          title={t.stage.setAsRef}
-          className={`p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md transition-colors ${
-            isReference
-              ? 'bg-[#e5a93c] text-[#111]'
-              : 'text-[#e5e5e5] hover:bg-white/15 hover:text-white'
+        <div
+          className={`w-full h-full ${
+            item.hasAlpha && showChecker ? 'alpha-checkerboard' : ''
           }`}
         >
-          <Star className={`w-3.5 h-3.5 ${isReference ? 'fill-current' : ''}`} />
-        </button>
-
-        <button
-          type="button"
-          aria-label={`${t.stage.holdCardOriginal}: ${item.name}`}
-          onPointerDown={() => setHoldOriginal(true)}
-          onPointerUp={() => setHoldOriginal(false)}
-          onPointerLeave={() => setHoldOriginal(false)}
-          title={t.stage.holdCardOriginal}
-          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
-        >
-          <Eye className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={`${t.stage.focusCompare}: ${item.name}`}
-          onClick={() => setFocusedImage(item.id)}
-          title={t.stage.focusCompare}
-          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
-        >
-          <Maximize2 className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={`${t.stage.excludeMatch}: ${item.name}`}
-          onClick={() => toggleImageIncluded(item.id)}
-          title={t.stage.excludeMatch}
-          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
-        >
-          <Ban className="w-3.5 h-3.5" />
-        </button>
-
-        <div className="w-px h-4 bg-white/15 mx-0.5" />
-
-        <button
-          type="button"
-          aria-label={`${t.stage.moreActions}: ${item.name}`}
-          title={t.stage.moreActions}
-          onClick={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect();
-            selectImage(item.id);
-            onOpenCardMenu(item.id, rect.right, rect.top);
-          }}
-          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#d4d4d4] hover:bg-white/15 hover:text-white transition-colors"
-        >
-          <MoreHorizontal className="w-3.5 h-3.5" />
-        </button>
-      </div>
-
-      {/* Bottom metadata bar */}
-      <div
-        className={`absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2 transition-opacity duration-150 ${
-          isSelected ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-        }`}
-      >
-        <div className="flex items-center gap-1 min-w-0">
-          <GripVertical className="w-3 h-3 text-white/60 shrink-0" />
-          <span className="text-[11px] font-medium text-white/95 truncate">{item.name}</span>
+          <GradedCanvas
+            imageId={item.id}
+            naturalWidth={item.naturalWidth}
+            naturalHeight={item.naturalHeight}
+            bypass={holdOriginal}
+            maxDimension={960}
+          />
         </div>
-        <span className="font-mono text-[10px] text-white/75 shrink-0 tabular-nums">
-          {item.naturalWidth}×{item.naturalHeight}
-        </span>
-      </div>
-    </div>
-  );
-};
+
+        {/* Top-Left Badges */}
+        <div
+          className={`absolute top-2 left-2 flex items-center gap-1.5 pointer-events-none transition-opacity duration-120 ${
+            isCapturedByShelf ? 'opacity-0' : 'opacity-100'
+          }`}
+        >
+          {isReference && (
+            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-bold tracking-wider shadow">
+              <Star className="w-2.5 h-2.5 fill-current" />
+              {t.common.refBadge}
+            </span>
+          )}
+          {item.hasAlpha && (
+            <span className="px-1.5 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-mono text-[#e5e5e5]">
+              {t.common.alphaTag}
+            </span>
+          )}
+          {holdOriginal && (
+            <span className="px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-semibold">
+              {t.common.original}
+            </span>
+          )}
+        </div>
+
+        {/* Shelve Capture Overlay Badge while hovering over Docked Shelf */}
+        {isCapturedByShelf && (
+          <div className="absolute inset-0 bg-black/45 flex items-center justify-center pointer-events-none">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#141414]/95 border border-white/35 text-white text-[12px] font-semibold shadow-2xl">
+              <Ban className="w-3.5 h-3.5" />
+              {t.stage.dropToShelveActive}
+            </span>
+          </div>
+        )}
+
+        {/* Top-Right Isolated In-Place Two-Step Delete */}
+        {showControls && (
+          <div
+            data-no-drag="true"
+            className={`absolute top-2 right-2 z-10 transition-opacity duration-150 ${
+              isSelected
+                ? 'opacity-100'
+                : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+            }`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            <InlineConfirmDeleteButton
+              itemName={item.name}
+              onConfirm={() => onRemoveCard(item.id)}
+            />
+          </div>
+        )}
+
+        {/* Compact Bottom Action Capsule — 4 core actions + overflow menu */}
+        {showControls && (
+          <div
+            data-no-drag="true"
+            className={`absolute bottom-8 right-2 flex items-center gap-1 p-1 rounded-lg bg-black/78 border border-white/12 shadow-lg transition-opacity duration-150 ${
+              isSelected
+                ? 'opacity-100 backdrop-blur-md'
+                : 'opacity-0 group-hover:opacity-100 group-hover:backdrop-blur-md group-focus-within:opacity-100'
+            }`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => e.stopPropagation()}
+            onDoubleClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              data-no-drag="true"
+              aria-label={`${t.stage.setAsRef}: ${item.name}`}
+              aria-pressed={isReference}
+              onClick={() => onSetReference(item.id)}
+              title={t.stage.setAsRef}
+              className={`p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md transition-colors ${
+                isReference
+                  ? 'bg-[#e5a93c] text-[#111]'
+                  : 'text-[#e5e5e5] hover:bg-white/15 hover:text-white'
+              }`}
+            >
+              <Star className={`w-3.5 h-3.5 ${isReference ? 'fill-current' : ''}`} />
+            </button>
+
+            <button
+              type="button"
+              data-no-drag="true"
+              aria-label={`${t.stage.holdCardOriginal}: ${item.name}`}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setHoldOriginal(true);
+              }}
+              onPointerUp={() => setHoldOriginal(false)}
+              onPointerLeave={() => setHoldOriginal(false)}
+              onPointerCancel={() => setHoldOriginal(false)}
+              title={t.stage.holdCardOriginal}
+              className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
+            >
+              <Eye className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              data-no-drag="true"
+              aria-label={`${t.stage.focusCompare}: ${item.name}`}
+              onClick={() => onCardDoubleClick(item.id)}
+              title={t.stage.focusCompare}
+              className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              data-no-drag="true"
+              aria-label={`${t.stage.excludeMatch}: ${item.name}`}
+              onClick={() => onShelveCard(item, cardRef.current)}
+              title={t.stage.excludeMatch}
+              className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
+            >
+              <Ban className="w-3.5 h-3.5" />
+            </button>
+
+            <div className="w-px h-4 bg-white/15 mx-0.5" />
+
+            <button
+              type="button"
+              data-no-drag="true"
+              aria-label={`${t.stage.moreActions}: ${item.name}`}
+              title={t.stage.moreActions}
+              onClick={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                onCardClick(item.id);
+                onOpenCardMenu(item.id, rect.right, rect.top);
+              }}
+              className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#d4d4d4] hover:bg-white/15 hover:text-white transition-colors"
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Bottom metadata bar */}
+        <div
+          className={`absolute inset-x-0 bottom-0 px-2.5 py-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent flex items-center justify-between gap-2 pointer-events-none transition-opacity duration-150 ${
+            isCapturedByShelf
+              ? 'opacity-0'
+              : isSelected && !isAnyDragActive
+                ? 'opacity-100'
+                : !isAnyDragActive
+                  ? 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+                  : 'opacity-0'
+          }`}
+        >
+          <div className="flex items-center gap-1 min-w-0">
+            <GripVertical className="w-3 h-3 text-white/60 shrink-0" />
+            <span className="text-[11px] font-medium text-white/95 truncate">{item.name}</span>
+          </div>
+          <span className="font-mono text-[10px] text-white/75 shrink-0 tabular-nums">
+            {item.naturalWidth}×{item.naturalHeight}
+          </span>
+        </div>
+      </motion.div>
+    );
+  }
+);
+
+StageCard.displayName = 'StageCard';
 
 export const PosterStage: React.FC = () => {
   const { t } = useI18n();
+  const prefersReducedMotion = useReducedMotion();
+
   const [isFileDragging, setIsFileDragging] = useState(false);
-  const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [gridContainerWidth, setGridContainerWidth] = useState(960);
   const [shelfOpen, setShelfOpen] = useState(false);
   const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
+  const [activeDrag, setActiveDrag] = useState<ActiveDragState | null>(null);
+  const [previewOrderIds, setPreviewOrderIds] = useState<string[] | null>(null);
+  const [insertionTarget, setInsertionTarget] = useState<InsertionTarget | null>(null);
+  const [flights, setFlights] = useState<FlightGhost[]>([]);
+  const [recentlyRestoredId, setRecentlyRestoredId] = useState<string | null>(null);
 
-  const draggingCardIdRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const gridInnerRef = useRef<HTMLDivElement>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
+  const shelfDropTargetRef = useRef<HTMLDivElement>(null);
   const cardMenuRef = useRef<HTMLDivElement>(null);
+
+  // MotionValues driving the elevated dragged/settling card & zero-remount Shelf catch-pulse
+  const dragX = useMotionValue(0);
+  const dragY = useMotionValue(0);
+  const dragScale = useMotionValue(1);
+  const dragRotateTarget = useMotionValue(0);
+  const dragRotate = useSpring(dragRotateTarget, { stiffness: 280, damping: 24, mass: 0.75 });
+  const shelfPillScale = useMotionValue(1);
+  const shelfStackScale = useMotionValue(1);
+
+  // Imperative drag session refs (never trigger extra React renders)
+  const pendingDragRef = useRef<{
+    id: string;
+    item: ImageItem;
+    frame: CardFrame;
+    startClientX: number;
+    startClientY: number;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    originX: number;
+    originY: number;
+  } | null>(null);
+
+  const activeDragRef = useRef<{
+    id: string;
+    item: ImageItem;
+    originalFrame: CardFrame;
+    grabOffsetX: number;
+    grabOffsetY: number;
+    originX: number;
+    originY: number;
+    lastClientX: number;
+    lastClientY: number;
+    lastMoveTs: number;
+    vxSmooth: number;
+    vySmooth: number;
+    capturedByShelf: boolean;
+    lastUniformSwap: { pairKey: string; x: number; y: number; ts: number } | null;
+    rafId: number | null;
+  } | null>(null);
+
+  const suppressNextClickRef = useRef(false);
+  const shelvedIdsRef = useRef<Set<string>>(new Set());
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoreHaloTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Track continuous direct-manipulation changes (window resize / gap slider) for instant 0ms update
+  const prevWidthRef = useRef(gridContainerWidth);
+  const prevGapRef = useRef<number | null>(null);
 
   const images = useProjectStore((s) => s.images);
   const selectedImageId = useProjectStore((s) => s.selectedImageId);
@@ -518,6 +626,7 @@ export const PosterStage: React.FC = () => {
   const importViaNativePicker = useProjectStore((s) => s.importViaNativePicker);
   const loadDemoPack = useProjectStore((s) => s.loadDemoPack);
   const reorderImages = useProjectStore((s) => s.reorderImages);
+  const commitActiveOrder = useProjectStore((s) => s.commitActiveOrder);
   const updateCanvasSettings = useProjectStore((s) => s.updateCanvasSettings);
   const setLayoutMode = useProjectStore((s) => s.setLayoutMode);
   const toggleImageIncluded = useProjectStore((s) => s.toggleImageIncluded);
@@ -530,37 +639,6 @@ export const PosterStage: React.FC = () => {
   const exportCubeLutById = useProjectStore((s) => s.exportCubeLutById);
   const resetImageAdjustments = useProjectStore((s) => s.resetImageAdjustments);
 
-  const openCardMenu = (imageId: string, clientX: number, clientY: number) => {
-    const MENU_W = 212;
-    const MENU_H = 264;
-    const x = Math.min(window.innerWidth - MENU_W - 12, Math.max(12, clientX));
-    const y = Math.min(window.innerHeight - MENU_H - 12, Math.max(54, clientY));
-    setCardMenu({ imageId, x, y });
-  };
-
-  useEffect(() => {
-    if (!cardMenu) return;
-    const close = (e: MouseEvent) => {
-      if (!cardMenuRef.current?.contains(e.target as Node)) {
-        setCardMenu(null);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setCardMenu(null);
-    };
-    const onScroll = () => setCardMenu(null);
-    window.addEventListener('mousedown', close);
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('scroll', onScroll, true);
-    return () => {
-      window.removeEventListener('mousedown', close);
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('scroll', onScroll, true);
-    };
-  }, [cardMenu]);
-
-  const cardMenuTarget = cardMenu ? (images.find((i) => i.id === cardMenu.imageId) ?? null) : null;
-
   const activeImages = useMemo(() => images.filter((i) => i.includedInMatch), [images]);
   const excludedImages = useMemo(() => images.filter((i) => !i.includedInMatch), [images]);
   const parkedRef = useMemo(
@@ -570,6 +648,78 @@ export const PosterStage: React.FC = () => {
         : null,
     [referenceMode, excludedImages, referenceImageId]
   );
+
+  // Ordered active images respecting local live previewOrderIds during Uniform drag
+  const orderedActiveImages = useMemo(() => {
+    if (!previewOrderIds) return activeImages;
+    const byId = new Map(activeImages.map((i) => [i.id, i]));
+    const ordered: ImageItem[] = [];
+    const seen = new Set<string>();
+    for (const id of previewOrderIds) {
+      const it = byId.get(id);
+      if (it) {
+        ordered.push(it);
+        seen.add(id);
+      }
+    }
+    for (const it of activeImages) {
+      if (!seen.has(it.id)) ordered.push(it);
+    }
+    return ordered;
+  }, [activeImages, previewOrderIds]);
+
+  const stageLayout = useMemo(
+    () =>
+      computeStageLayout(
+        orderedActiveImages,
+        canvasSettings.layoutMode,
+        gridContainerWidth,
+        canvasSettings.gridColumns,
+        canvasSettings.gapPx
+      ),
+    [
+      orderedActiveImages,
+      canvasSettings.layoutMode,
+      gridContainerWidth,
+      canvasSettings.gridColumns,
+      canvasSettings.gapPx,
+    ]
+  );
+
+  // Keep latest values in refs for zero-stale pointer event handlers
+  const stageLayoutRef = useRef(stageLayout);
+  stageLayoutRef.current = stageLayout;
+  const layoutModeRef = useRef(canvasSettings.layoutMode);
+  layoutModeRef.current = canvasSettings.layoutMode;
+  const gapPxRef = useRef(canvasSettings.gapPx);
+  gapPxRef.current = canvasSettings.gapPx;
+  const gridColsRef = useRef(canvasSettings.gridColumns);
+  gridColsRef.current = canvasSettings.gridColumns;
+  const gridWidthRef = useRef(gridContainerWidth);
+  gridWidthRef.current = gridContainerWidth;
+  const activeImagesRef = useRef(activeImages);
+  activeImagesRef.current = activeImages;
+  const previewOrderIdsRef = useRef(previewOrderIds);
+  previewOrderIdsRef.current = previewOrderIds;
+  const insertionTargetRef = useRef(insertionTarget);
+  insertionTargetRef.current = insertionTarget;
+  const reducedMotionRef = useRef(Boolean(prefersReducedMotion));
+  reducedMotionRef.current = Boolean(prefersReducedMotion);
+
+  // Instant 1:1 update on continuous resize / gap scrub; critically damped spring on discrete actions
+  const isContinuousTransform =
+    prevWidthRef.current !== gridContainerWidth ||
+    (prevGapRef.current !== null && prevGapRef.current !== canvasSettings.gapPx);
+
+  useEffect(() => {
+    prevWidthRef.current = gridContainerWidth;
+    prevGapRef.current = canvasSettings.gapPx;
+  }, [gridContainerWidth, canvasSettings.gapPx]);
+
+  const instantLayout =
+    Boolean(prefersReducedMotion) ||
+    isContinuousTransform ||
+    orderedActiveImages.length > MAX_SPRING_CARDS;
 
   // Close shelf popover automatically when empty or on outside click / Escape
   useEffect(() => {
@@ -596,7 +746,7 @@ export const PosterStage: React.FC = () => {
     };
   }, [shelfOpen]);
 
-  // Track exact inner grid width via ResizeObserver for the Justified Row Solver
+  // Track exact inner grid width via ResizeObserver
   useEffect(() => {
     const el = gridInnerRef.current;
     if (!el) return;
@@ -620,25 +770,650 @@ export const PosterStage: React.FC = () => {
     return () => observer.disconnect();
   }, [activeImages.length > 0]);
 
-  const masonryColumns = useMemo(
-    () =>
-      canvasSettings.layoutMode === 'masonry'
-        ? buildMasonryColumns(activeImages, canvasSettings.gridColumns)
-        : [],
-    [activeImages, canvasSettings.layoutMode, canvasSettings.gridColumns]
+  const openCardMenu = useCallback((imageId: string, clientX: number, clientY: number) => {
+    const MENU_W = 212;
+    const MENU_H = 264;
+    const x = Math.min(window.innerWidth - MENU_W - 12, Math.max(12, clientX));
+    const y = Math.min(window.innerHeight - MENU_H - 12, Math.max(54, clientY));
+    setCardMenu({ imageId, x, y });
+  }, []);
+
+  useEffect(() => {
+    if (!cardMenu) return;
+    const close = (e: MouseEvent) => {
+      if (!cardMenuRef.current?.contains(e.target as Node)) {
+        setCardMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCardMenu(null);
+    };
+    const onScroll = () => setCardMenu(null);
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [cardMenu]);
+
+  // Spawn a concurrent graded-canvas flight ghost into the bottom Shelf
+  const launchShelfFlight = useCallback(
+    (
+      item: ImageItem,
+      fromRect: { left: number; top: number; width: number; height: number },
+      fastTuck = false
+    ) => {
+      if (reducedMotionRef.current) return;
+      const anchorEl = shelfDropTargetRef.current;
+      if (!anchorEl) return;
+      const targetRect = anchorEl.getBoundingClientRect();
+      const toPoint = {
+        x: targetRect.left + Math.min(24, targetRect.width / 2),
+        y: targetRect.top + targetRect.height / 2,
+      };
+      const dist = Math.hypot(
+        toPoint.x - (fromRect.left + fromRect.width / 2),
+        toPoint.y - (fromRect.top + fromRect.height / 2)
+      );
+      const durationSec = fastTuck
+        ? 0.16
+        : Math.max(0.23, Math.min(0.32, (200 + dist * 0.08) / 1000));
+      const snapshot = captureGradedCardSnapshot(item.id, item.proxyBitmap, 240);
+      const isRef =
+        useProjectStore.getState().referenceMode === 'single-image' &&
+        useProjectStore.getState().referenceImageId === item.id;
+
+      const flightId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : `fl_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      setFlights((prev) => [
+        ...prev.slice(-(MAX_CONCURRENT_FLIGHTS - 1)),
+        { flightId, snapshot, fromRect, toPoint, durationSec, isRef },
+      ]);
+    },
+    []
   );
 
-  const justifiedRows = useMemo(
-    () =>
-      canvasSettings.layoutMode === 'justified'
-        ? buildJustifiedRows(activeImages, gridContainerWidth, canvasSettings.gapPx)
-        : [],
-    [activeImages, canvasSettings.layoutMode, gridContainerWidth, canvasSettings.gapPx]
+  const triggerShelfCatchPulse = useCallback(() => {
+    if (reducedMotionRef.current) return;
+    animate(shelfPillScale, [1, 1.032, 1], {
+      duration: 0.28,
+      ease: [0.22, 1, 0.36, 1],
+    });
+    animate(shelfStackScale, [1, 1.14, 1], {
+      duration: 0.3,
+      ease: [0.22, 1, 0.36, 1],
+    });
+  }, [shelfPillScale, shelfStackScale]);
+
+  const handleFlightArrive = useCallback(
+    (flightId: string) => {
+      setFlights((prev) => prev.filter((f) => f.flightId !== flightId));
+      triggerShelfCatchPulse();
+    },
+    [triggerShelfCatchPulse]
+  );
+
+  const handleShelveCard = useCallback(
+    (item: ImageItem, cardEl: HTMLElement | null) => {
+      const rect = cardEl?.getBoundingClientRect();
+      shelvedIdsRef.current.add(item.id);
+      if (rect && rect.width > 0 && rect.height > 0) {
+        launchShelfFlight(item, {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        });
+      } else {
+        triggerShelfCatchPulse();
+      }
+      toggleImageIncluded(item.id);
+      setTimeout(() => shelvedIdsRef.current.delete(item.id), 250);
+    },
+    [launchShelfFlight, toggleImageIncluded, triggerShelfCatchPulse]
+  );
+
+  const handleRestoreFromShelf = useCallback(
+    (id: string) => {
+      toggleImageIncluded(id);
+      setRecentlyRestoredId(id);
+      if (restoreHaloTimerRef.current) clearTimeout(restoreHaloTimerRef.current);
+      restoreHaloTimerRef.current = setTimeout(() => {
+        setRecentlyRestoredId((prev) => (prev === id ? null : prev));
+      }, 650);
+    },
+    [toggleImageIncluded]
+  );
+
+  // Helper: evaluate shelf capture hysteresis + grid hit-test for current pointer
+  const evaluateDragHitTest = useCallback(
+    (clientX: number, clientY: number) => {
+      const session = activeDragRef.current;
+      const innerEl = gridInnerRef.current;
+      if (!session || !innerEl) return;
+
+      // 1. Magnetic Shelf Capture (pointer coordinate with 24px enter / 44px exit hysteresis)
+      const shelfEl = shelfDropTargetRef.current;
+      let nextCaptured = session.capturedByShelf;
+      if (shelfEl) {
+        const sr = shelfEl.getBoundingClientRect();
+        const dx = clientX < sr.left ? sr.left - clientX : clientX > sr.right ? clientX - sr.right : 0;
+        const dy = clientY < sr.top ? sr.top - clientY : clientY > sr.bottom ? clientY - sr.bottom : 0;
+        const dist = Math.hypot(dx, dy);
+        if (!session.capturedByShelf && dist <= 24) {
+          nextCaptured = true;
+        } else if (session.capturedByShelf && dist > 44) {
+          nextCaptured = false;
+        }
+      } else {
+        nextCaptured = false;
+      }
+
+      if (nextCaptured !== session.capturedByShelf) {
+        session.capturedByShelf = nextCaptured;
+        setActiveDrag((prev) => (prev ? { ...prev, capturedByShelf: nextCaptured } : prev));
+        if (nextCaptured) {
+          animate(dragScale, 0.34, { type: 'spring', stiffness: 380, damping: 32 });
+          dragRotateTarget.set(0);
+          setInsertionTarget(null);
+        } else {
+          animate(dragScale, 1.032, { type: 'spring', stiffness: 460, damping: 34 });
+        }
+      }
+
+      if (nextCaptured) return;
+
+      // 2. Grid Reorder Hit-Testing in gridInnerRef local coordinates
+      const innerRect = innerEl.getBoundingClientRect();
+      const pointerStageX = clientX - innerRect.left;
+      const pointerStageY = clientY - innerRect.top;
+      const mode = layoutModeRef.current;
+
+      if (mode === 'uniform') {
+        const hoverFrame = findUniformHoverTarget(
+          pointerStageX,
+          pointerStageY,
+          stageLayoutRef.current.orderedFrames,
+          session.id
+        );
+        if (!hoverFrame) return;
+
+        const currentIds =
+          previewOrderIdsRef.current ?? activeImagesRef.current.map((i) => i.id);
+        const fromIdx = currentIds.indexOf(session.id);
+        const toIdx = currentIds.indexOf(hoverFrame.id);
+        if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) return;
+
+        const pairKey = `${Math.min(fromIdx, toIdx)}:${Math.max(fromIdx, toIdx)}`;
+        const now = performance.now();
+        if (
+          session.lastUniformSwap &&
+          session.lastUniformSwap.pairKey === pairKey &&
+          now - session.lastUniformSwap.ts < 280 &&
+          Math.hypot(
+            clientX - session.lastUniformSwap.x,
+            clientY - session.lastUniformSwap.y
+          ) < 24
+        ) {
+          return;
+        }
+
+        const side: 'before' | 'after' = fromIdx < toIdx ? 'after' : 'before';
+        const nextIds = reorderIdList(currentIds, session.id, hoverFrame.id, side);
+        if (nextIds !== currentIds) {
+          session.lastUniformSwap = { pairKey, x: clientX, y: clientY, ts: now };
+          previewOrderIdsRef.current = nextIds;
+          setPreviewOrderIds(nextIds);
+        }
+      } else {
+        // Masonry / Justified: Freeze background wall and show surgical 2px luminous hairline
+        const target = findInsertionTarget(
+          pointerStageX,
+          pointerStageY,
+          stageLayoutRef.current.orderedFrames,
+          session.id,
+          mode,
+          gapPxRef.current
+        );
+        const prev = insertionTargetRef.current;
+        if (
+          prev?.targetId !== target?.targetId ||
+          prev?.side !== target?.side
+        ) {
+          setInsertionTarget(target);
+        }
+      }
+    },
+    [dragScale, dragRotateTarget]
+  );
+
+  // End or cancel an active drag with velocity-handoff spring landing
+  const finishDragSession = useCallback(
+    (cancelled: boolean) => {
+      const session = activeDragRef.current;
+      pendingDragRef.current = null;
+      if (!session) return;
+
+      if (session.rafId !== null) {
+        cancelAnimationFrame(session.rafId);
+        session.rafId = null;
+      }
+      document.body.style.userSelect = '';
+
+      const dragId = session.id;
+      const releaseVx = session.vxSmooth;
+      const releaseVy = session.vySmooth;
+      const wasCapturedByShelf = !cancelled && session.capturedByShelf;
+      const pendingInsertion = !cancelled ? insertionTargetRef.current : null;
+      const pendingUniformOrder = !cancelled ? previewOrderIdsRef.current : null;
+
+      activeDragRef.current = null;
+      setInsertionTarget(null);
+
+      // Case A: Dropped directly onto the Docked Excluded Shelf
+      if (wasCapturedByShelf) {
+        const innerRect = gridInnerRef.current?.getBoundingClientRect();
+        const curScale = dragScale.get();
+        const scaledW = session.originalFrame.width * curScale;
+        const scaledH = session.originalFrame.height * curScale;
+        const anchorX =
+          (innerRect?.left ?? 0) +
+          dragX.get() +
+          session.originalFrame.width * session.originX;
+        const anchorY =
+          (innerRect?.top ?? 0) +
+          dragY.get() +
+          session.originalFrame.height * session.originY;
+
+        shelvedIdsRef.current.add(dragId);
+        launchShelfFlight(
+          session.item,
+          {
+            left: anchorX - scaledW * session.originX,
+            top: anchorY - scaledH * session.originY,
+            width: scaledW,
+            height: scaledH,
+          },
+          true
+        );
+        setPreviewOrderIds(null);
+        setActiveDrag(null);
+        dragRotateTarget.set(0);
+        toggleImageIncluded(dragId);
+        setTimeout(() => shelvedIdsRef.current.delete(dragId), 250);
+        return;
+      }
+
+      // Case B: Determine post-drop target frame synchronously for zero-teleport landing
+      let destFrame: CardFrame = session.originalFrame;
+
+      if (!cancelled) {
+        if (layoutModeRef.current === 'uniform' && pendingUniformOrder) {
+          const orderedItems = pendingUniformOrder
+            .map((id) => activeImagesRef.current.find((it) => it.id === id))
+            .filter((it): it is ImageItem => Boolean(it));
+          const postLayout = computeStageLayout(
+            orderedItems,
+            'uniform',
+            gridWidthRef.current,
+            gridColsRef.current,
+            gapPxRef.current
+          );
+          destFrame = postLayout.frames.get(dragId) ?? session.originalFrame;
+          commitActiveOrder(pendingUniformOrder);
+        } else if (pendingInsertion) {
+          const baseIds = activeImagesRef.current.map((i) => i.id);
+          const nextIds = reorderIdList(
+            baseIds,
+            dragId,
+            pendingInsertion.targetId,
+            pendingInsertion.side
+          );
+          const orderedItems = nextIds
+            .map((id) => activeImagesRef.current.find((it) => it.id === id))
+            .filter((it): it is ImageItem => Boolean(it));
+          const postLayout = computeStageLayout(
+            orderedItems,
+            layoutModeRef.current,
+            gridWidthRef.current,
+            gridColsRef.current,
+            gapPxRef.current
+          );
+          destFrame = postLayout.frames.get(dragId) ?? session.originalFrame;
+          reorderImages(dragId, pendingInsertion.targetId, pendingInsertion.side);
+        }
+      }
+
+      setPreviewOrderIds(null);
+
+      // Velocity-handoff spring settle into exact destination slot
+      if (reducedMotionRef.current) {
+        dragX.set(destFrame.x);
+        dragY.set(destFrame.y);
+        dragScale.set(1);
+        dragRotateTarget.set(0);
+        setActiveDrag(null);
+        return;
+      }
+
+      setActiveDrag({
+        id: dragId,
+        phase: 'settling',
+        originX: session.originX,
+        originY: session.originY,
+        originalFrame: destFrame,
+        capturedByShelf: false,
+      });
+
+      dragRotateTarget.set(0);
+
+      const springCfgX = {
+        type: 'spring' as const,
+        stiffness: 440,
+        damping: 36,
+        mass: 0.85,
+        velocity: Math.max(-1800, Math.min(1800, releaseVx)),
+      };
+      const springCfgY = {
+        type: 'spring' as const,
+        stiffness: 440,
+        damping: 36,
+        mass: 0.85,
+        velocity: Math.max(-1800, Math.min(1800, releaseVy)),
+      };
+
+      const animX = animate(dragX, destFrame.x, springCfgX);
+      const animY = animate(dragY, destFrame.y, springCfgY);
+      const animS = animate(dragScale, 1, { type: 'spring', stiffness: 480, damping: 36 });
+
+      let settled = false;
+      const completeSettle = () => {
+        if (settled) return;
+        settled = true;
+        if (settleTimerRef.current) {
+          clearTimeout(settleTimerRef.current);
+          settleTimerRef.current = null;
+        }
+        setActiveDrag((prev) => (prev?.id === dragId && prev.phase === 'settling' ? null : prev));
+      };
+
+      void Promise.all([animX.finished, animY.finished, animS.finished]).then(completeSettle);
+      settleTimerRef.current = setTimeout(completeSettle, 420);
+    },
+    [
+      dragX,
+      dragY,
+      dragScale,
+      dragRotateTarget,
+      launchShelfFlight,
+      toggleImageIncluded,
+      commitActiveOrder,
+      reorderImages,
+    ]
+  );
+
+  // Global pointer listeners for pending & active drag sessions
+  useEffect(() => {
+    const startRafLoop = () => {
+      let lastFrameTs = performance.now();
+
+      const tick = (now: number) => {
+        const session = activeDragRef.current;
+        if (!session) return;
+
+        const dtSec = Math.min(0.05, Math.max(0.004, (now - lastFrameTs) / 1000));
+        lastFrameTs = now;
+
+        // 1. Pendulum idle velocity decay so tilt NEVER freezes mid-air
+        if (now - session.lastMoveTs > 22 && Math.abs(session.vxSmooth) > 1) {
+          session.vxSmooth *= 0.82;
+          if (Math.abs(session.vxSmooth) < 6) session.vxSmooth = 0;
+          if (!session.capturedByShelf && !reducedMotionRef.current) {
+            const leverage = 0.65 + (1 - session.originY) * 0.45;
+            dragRotateTarget.set(Math.tanh((session.vxSmooth * leverage) / 1350) * 2.1);
+          }
+        }
+
+        // 2. Asymmetric edge auto-scroll (top 72px, bottom 96px above floating dock)
+        const scrollEl = scrollContainerRef.current;
+        const innerEl = gridInnerRef.current;
+        if (scrollEl && innerEl && !session.capturedByShelf) {
+          const sr = scrollEl.getBoundingClientRect();
+          const topZone = 72;
+          const bottomZone = 96;
+          let scrollDelta = 0;
+
+          if (session.lastClientY < sr.top + topZone) {
+            const tNorm = Math.min(1, Math.max(0, (sr.top + topZone - session.lastClientY) / topZone));
+            scrollDelta = -(tNorm * tNorm) * 920 * dtSec;
+          } else if (session.lastClientY > sr.bottom - bottomZone) {
+            const tNorm = Math.min(
+              1,
+              Math.max(0, (session.lastClientY - (sr.bottom - bottomZone)) / bottomZone)
+            );
+            scrollDelta = tNorm * tNorm * 920 * dtSec;
+          }
+
+          if (Math.abs(scrollDelta) > 0.25) {
+            const prevTop = scrollEl.scrollTop;
+            scrollEl.scrollTop = prevTop + scrollDelta;
+            if (scrollEl.scrollTop !== prevTop) {
+              const innerRect = innerEl.getBoundingClientRect();
+              dragY.set(session.lastClientY - innerRect.top - session.grabOffsetY);
+              evaluateDragHitTest(session.lastClientX, session.lastClientY);
+            }
+          }
+        }
+
+        session.rafId = requestAnimationFrame(tick);
+      };
+
+      const session = activeDragRef.current;
+      if (session) {
+        session.rafId = requestAnimationFrame(tick);
+      }
+    };
+
+    const onPointerMove = (e: PointerEvent) => {
+      const pending = pendingDragRef.current;
+      if (pending && !activeDragRef.current) {
+        const dist = Math.hypot(
+          e.clientX - pending.startClientX,
+          e.clientY - pending.startClientY
+        );
+        if (dist < DRAG_ACTIVATION_PX) return;
+
+        // Crossed 6px hysteresis -> promote to active physical drag!
+        const innerEl = gridInnerRef.current;
+        if (!innerEl) {
+          pendingDragRef.current = null;
+          return;
+        }
+        const innerRect = innerEl.getBoundingClientRect();
+        const startStageX = e.clientX - innerRect.left - pending.grabOffsetX;
+        const startStageY = e.clientY - innerRect.top - pending.grabOffsetY;
+
+        suppressNextClickRef.current = true;
+        setCardMenu(null);
+        setShelfOpen(false);
+        document.body.style.userSelect = 'none';
+
+        dragX.set(startStageX);
+        dragY.set(startStageY);
+        dragScale.set(1);
+        dragRotateTarget.set(0);
+
+        if (!reducedMotionRef.current) {
+          animate(dragScale, 1.032, { type: 'spring', stiffness: 500, damping: 34 });
+        }
+
+        activeDragRef.current = {
+          id: pending.id,
+          item: pending.item,
+          originalFrame: pending.frame,
+          grabOffsetX: pending.grabOffsetX,
+          grabOffsetY: pending.grabOffsetY,
+          originX: pending.originX,
+          originY: pending.originY,
+          lastClientX: e.clientX,
+          lastClientY: e.clientY,
+          lastMoveTs: performance.now(),
+          vxSmooth: 0,
+          vySmooth: 0,
+          capturedByShelf: false,
+          lastUniformSwap: null,
+          rafId: null,
+        };
+        pendingDragRef.current = null;
+
+        setActiveDrag({
+          id: activeDragRef.current.id,
+          phase: 'dragging',
+          originX: activeDragRef.current.originX,
+          originY: activeDragRef.current.originY,
+          originalFrame: activeDragRef.current.originalFrame,
+          capturedByShelf: false,
+        });
+
+        startRafLoop();
+        evaluateDragHitTest(e.clientX, e.clientY);
+        return;
+      }
+
+      const session = activeDragRef.current;
+      const innerEl = gridInnerRef.current;
+      if (!session || !innerEl) return;
+
+      const now = performance.now();
+      const dtSec = Math.max(0.004, (now - session.lastMoveTs) / 1000);
+      const rawVx = (e.clientX - session.lastClientX) / dtSec;
+      const rawVy = (e.clientY - session.lastClientY) / dtSec;
+
+      session.vxSmooth = session.vxSmooth * 0.75 + rawVx * 0.25;
+      session.vySmooth = session.vySmooth * 0.75 + rawVy * 0.25;
+      session.lastClientX = e.clientX;
+      session.lastClientY = e.clientY;
+      session.lastMoveTs = now;
+
+      const innerRect = innerEl.getBoundingClientRect();
+      dragX.set(e.clientX - innerRect.left - session.grabOffsetX);
+      dragY.set(e.clientY - innerRect.top - session.grabOffsetY);
+
+      if (!session.capturedByShelf && !reducedMotionRef.current) {
+        const leverage = 0.65 + (1 - session.originY) * 0.45;
+        dragRotateTarget.set(Math.tanh((session.vxSmooth * leverage) / 1350) * 2.1);
+      }
+
+      evaluateDragHitTest(e.clientX, e.clientY);
+    };
+
+    const onPointerUp = () => {
+      if (pendingDragRef.current) {
+        pendingDragRef.current = null;
+      }
+      if (activeDragRef.current) {
+        finishDragSession(false);
+      }
+    };
+
+    const onCancel = () => {
+      pendingDragRef.current = null;
+      if (activeDragRef.current) {
+        finishDragSession(true);
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && activeDragRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        finishDragSession(true);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('blur', onCancel);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('blur', onCancel);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [dragX, dragY, dragScale, dragRotateTarget, evaluateDragHitTest, finishDragSession]);
+
+  // Cleanup any timers on unmount
+  useEffect(() => {
+    return () => {
+      if (activeDragRef.current?.rafId) {
+        cancelAnimationFrame(activeDragRef.current.rafId);
+      }
+      if (settleTimerRef.current) clearTimeout(settleTimerRef.current);
+      if (restoreHaloTimerRef.current) clearTimeout(restoreHaloTimerRef.current);
+      document.body.style.userSelect = '';
+    };
+  }, []);
+
+  const handleCardPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>, item: ImageItem, frame: CardFrame) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('button, a, input, select, textarea, [data-no-drag="true"]')) {
+        return;
+      }
+      const cardRect = e.currentTarget.getBoundingClientRect();
+      if (cardRect.width <= 0 || cardRect.height <= 0) return;
+
+      const grabOffsetX = e.clientX - cardRect.left;
+      const grabOffsetY = e.clientY - cardRect.top;
+      const originX = Math.max(0.05, Math.min(0.95, grabOffsetX / cardRect.width));
+      const originY = Math.max(0.05, Math.min(0.95, grabOffsetY / cardRect.height));
+
+      pendingDragRef.current = {
+        id: item.id,
+        item,
+        frame,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+        grabOffsetX,
+        grabOffsetY,
+        originX,
+        originY,
+      };
+    },
+    []
+  );
+
+  const handleCardClick = useCallback(
+    (id: string) => {
+      if (suppressNextClickRef.current) {
+        suppressNextClickRef.current = false;
+        return;
+      }
+      selectImage(id);
+    },
+    [selectImage]
+  );
+
+  const handleCardDoubleClick = useCallback(
+    (id: string) => {
+      if (suppressNextClickRef.current) return;
+      setFocusedImage(id);
+    },
+    [setFocusedImage]
   );
 
   const isExternalFileDrag = (e: React.DragEvent) => {
-    if (draggingCardIdRef.current !== null) return false;
-    if (e.dataTransfer.types.includes(CARD_DRAG_MIME)) return false;
+    if (activeDragRef.current || pendingDragRef.current) return false;
     return e.dataTransfer.types.includes('Files');
   };
 
@@ -646,14 +1421,12 @@ export const PosterStage: React.FC = () => {
     setIsFileDragging(false);
     if (!isExternalFileDrag(e)) return;
     e.preventDefault();
-    // Inside MyGo desktop runtime, native onFileDrop handles drops (with real paths & folder scan)
     if (isMyGo()) return;
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void importFiles(e.dataTransfer.files, undefined, { source: 'drop' });
     }
   };
 
-  // Synchronous check preserves browser user activation on Web
   const handleEmptyImportClick = () => {
     if (getHostBridge().capabilities.supportsNativeFilePicker) {
       void importViaNativePicker();
@@ -662,25 +1435,9 @@ export const PosterStage: React.FC = () => {
     }
   };
 
-  const handleDragStartCard = (id: string) => {
-    draggingCardIdRef.current = id;
-    setDraggingCardId(id);
-    setIsFileDragging(false);
-  };
-
-  const handleDragEndCard = () => {
-    draggingCardIdRef.current = null;
-    setDraggingCardId(null);
-  };
-
-  const handleDropOnCard = (targetId: string, sourceId: string | null) => {
-    const fromId = sourceId || draggingCardIdRef.current;
-    if (fromId && fromId !== targetId) {
-      reorderImages(fromId, targetId);
-    }
-    draggingCardIdRef.current = null;
-    setDraggingCardId(null);
-  };
+  const cardMenuTarget = cardMenu ? (images.find((i) => i.id === cardMenu.imageId) ?? null) : null;
+  const isDraggingCard = activeDrag?.phase === 'dragging';
+  const showDragDropWell = Boolean(isDraggingCard && excludedImages.length === 0);
 
   return (
     <main
@@ -707,7 +1464,7 @@ export const PosterStage: React.FC = () => {
         accept="image/*"
         className="hidden"
         onChange={(e) => {
-          if (e.target.files?.length) void importFiles(e.target.files);
+          if (e.target.files?.length) void importFiles(e.target.files, undefined, { source: 'picker' });
           e.target.value = '';
         }}
       />
@@ -748,7 +1505,6 @@ export const PosterStage: React.FC = () => {
               {t.stage.emptyDesc}
             </p>
 
-            {/* Pipeline micro-diagram in designer language */}
             <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] text-[#a3a3a3]">
               {t.stage.pipelineSteps.map((step) => (
                 <div
@@ -808,108 +1564,143 @@ export const PosterStage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="flex-1 overflow-y-auto p-6 pb-24">
-          <div ref={gridInnerRef} className="w-full">
-            {canvasSettings.layoutMode === 'masonry' ? (
-              <div
-                className="grid items-start"
-                style={{
-                  gridTemplateColumns: `repeat(${canvasSettings.gridColumns}, minmax(0, 1fr))`,
-                  gap: `${canvasSettings.gapPx}px`,
-                }}
-              >
-                {masonryColumns.map((colItems, colIdx) => (
-                  <div
-                    key={colIdx}
-                    className="flex flex-col min-w-0"
-                    style={{ gap: `${canvasSettings.gapPx}px` }}
-                  >
-                    {colItems.map((item) => (
-                      <ImageCard
-                        key={item.id}
-                        item={item}
-                        isSelected={selectedImageId === item.id}
-                        isReference={
-                          referenceMode === 'single-image' && referenceImageId === item.id
-                        }
-                        isDraggingSelf={draggingCardId === item.id}
-                        isInternalDragActive={() => draggingCardIdRef.current !== null}
-                        showChecker={canvasSettings.showAlphaChecker}
-                        layoutMode="masonry"
-                        onDragStartCard={handleDragStartCard}
-                        onDragEndCard={handleDragEndCard}
-                        onDropOnCard={handleDropOnCard}
-                        onOpenCardMenu={openCardMenu}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </div>
-            ) : canvasSettings.layoutMode === 'uniform' ? (
-              <div
-                className="grid items-start"
-                style={{
-                  gridTemplateColumns: `repeat(${canvasSettings.gridColumns}, minmax(0, 1fr))`,
-                  gap: `${canvasSettings.gapPx}px`,
-                }}
-              >
-                {activeImages.map((item) => (
-                  <ImageCard
+        <div ref={scrollContainerRef} className="flex-1 overflow-y-auto p-6 pb-28">
+          {/* Unified Flat 2D Positioned Stage — ZERO React/canvas remounts across all 3 layout modes */}
+          <div
+            ref={gridInnerRef}
+            className="relative w-full"
+            style={{ height: Math.max(120, stageLayout.totalHeight) }}
+          >
+            {/* Recessed Ghost Target Slot underneath the elevated dragged card */}
+            {isDraggingCard && activeDrag && (() => {
+              const ghostFrame =
+                stageLayout.frames.get(activeDrag.id) ?? activeDrag.originalFrame;
+              return (
+                <motion.div
+                  aria-hidden="true"
+                  animate={{
+                    x: ghostFrame.x,
+                    y: ghostFrame.y,
+                    width: ghostFrame.width,
+                    height: ghostFrame.height,
+                    opacity: activeDrag.capturedByShelf ? 0.1 : 1,
+                  }}
+                  transition={instantLayout ? INSTANT_TRANSITION : LAYOUT_SPRING}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    borderRadius: 8,
+                    zIndex: 0,
+                  }}
+                  className="pointer-events-none border border-dashed border-white/25 bg-white/[0.04]"
+                />
+              );
+            })()}
+
+            {/* Surgical 2px Luminous Insertion Hairline (Masonry & Justified frozen-wall drag) */}
+            <AnimatePresence>
+              {isDraggingCard && insertionTarget && (
+                <motion.div
+                  key="insertion-hairline"
+                  aria-hidden="true"
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{
+                    opacity: 1,
+                    scale: 1,
+                    x: insertionTarget.hairline.x,
+                    y: insertionTarget.hairline.y,
+                    width: insertionTarget.hairline.width,
+                    height: insertionTarget.hairline.height,
+                  }}
+                  exit={{ opacity: 0, transition: { duration: 0.1 } }}
+                  transition={{ type: 'spring', stiffness: 580, damping: 38 }}
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    zIndex: 45,
+                  }}
+                  className="pointer-events-none rounded-full bg-[#f5f5f5] shadow-[0_0_12px_rgba(255,255,255,0.55)]"
+                >
+                  {/* Crisp precision end-caps */}
+                  <span
+                    className={`absolute w-2 h-2 rounded-full bg-[#f5f5f5] shadow ${
+                      insertionTarget.hairline.orientation === 'horizontal'
+                        ? '-left-1 top-1/2 -translate-y-1/2'
+                        : '-top-1 left-1/2 -translate-x-1/2'
+                    }`}
+                  />
+                  <span
+                    className={`absolute w-2 h-2 rounded-full bg-[#f5f5f5] shadow ${
+                      insertionTarget.hairline.orientation === 'horizontal'
+                        ? '-right-1 top-1/2 -translate-y-1/2'
+                        : '-bottom-1 left-1/2 -translate-x-1/2'
+                    }`}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Single Flat List of Active Poster Cards */}
+            <AnimatePresence initial={false}>
+              {orderedActiveImages.map((item) => {
+                const frame = stageLayout.frames.get(item.id);
+                if (!frame) return null;
+                const isElevated = activeDrag?.id === item.id;
+                const isDraggingThis = isElevated && activeDrag?.phase === 'dragging';
+                const isCaptured = isDraggingThis && Boolean(activeDrag?.capturedByShelf);
+                const isNudged = Boolean(
+                  isDraggingCard &&
+                    insertionTarget?.targetId === item.id &&
+                    !activeDrag?.capturedByShelf
+                );
+
+                return (
+                  <StageCard
                     key={item.id}
                     item={item}
+                    frame={frame}
                     isSelected={selectedImageId === item.id}
                     isReference={
                       referenceMode === 'single-image' && referenceImageId === item.id
                     }
-                    isDraggingSelf={draggingCardId === item.id}
-                    isInternalDragActive={() => draggingCardIdRef.current !== null}
+                    isElevated={isElevated}
+                    isDragging={isDraggingThis}
+                    isCapturedByShelf={isCaptured}
+                    isAnyDragActive={Boolean(isDraggingCard)}
+                    isNudgedTarget={isNudged}
+                    isRecentlyRestored={recentlyRestoredId === item.id}
+                    justShelved={shelvedIdsRef.current.has(item.id)}
+                    instantLayout={instantLayout}
                     showChecker={canvasSettings.showAlphaChecker}
-                    layoutMode="uniform"
-                    onDragStartCard={handleDragStartCard}
-                    onDragEndCard={handleDragEndCard}
-                    onDropOnCard={handleDropOnCard}
+                    dragOrigin={
+                      isElevated && activeDrag
+                        ? { x: activeDrag.originX, y: activeDrag.originY }
+                        : null
+                    }
+                    dragX={dragX}
+                    dragY={dragY}
+                    dragScale={dragScale}
+                    dragRotate={dragRotate}
+                    onCardPointerDown={handleCardPointerDown}
+                    onCardClick={handleCardClick}
+                    onCardDoubleClick={handleCardDoubleClick}
                     onOpenCardMenu={openCardMenu}
+                    onShelveCard={handleShelveCard}
+                    onSetReference={setReferenceImage}
+                    onRemoveCard={removeImage}
                   />
-                ))}
-              </div>
-            ) : (
-              <div className="flex flex-col" style={{ gap: `${canvasSettings.gapPx}px` }}>
-                {justifiedRows.map((row, rowIdx) => (
-                  <div
-                    key={rowIdx}
-                    className="flex items-start"
-                    style={{ gap: `${canvasSettings.gapPx}px` }}
-                  >
-                    {row.map(({ item, width, height }) => (
-                      <ImageCard
-                        key={item.id}
-                        item={item}
-                        isSelected={selectedImageId === item.id}
-                        isReference={
-                          referenceMode === 'single-image' && referenceImageId === item.id
-                        }
-                        isDraggingSelf={draggingCardId === item.id}
-                        isInternalDragActive={() => draggingCardIdRef.current !== null}
-                        showChecker={canvasSettings.showAlphaChecker}
-                        layoutMode="justified"
-                        justifiedSize={{ width, height }}
-                        onDragStartCard={handleDragStartCard}
-                        onDragEndCard={handleDragEndCard}
-                        onDropOnCard={handleDropOnCard}
-                        onOpenCardMenu={openCardMenu}
-                      />
-                    ))}
-                  </div>
-                ))}
-              </div>
-            )}
+                );
+              })}
+            </AnimatePresence>
           </div>
         </div>
       )}
 
-      {/* Floating Bottom Canvas Control Dock — wraps cleanly on narrow screens, accessible 24px+ targets */}
+      {/* Floating Bottom Canvas Control Dock + Always-Anchored Excluded Shelf */}
       {images.length > 0 && (
-        <div className="absolute bottom-4 left-4 right-4 z-20 pointer-events-none flex justify-start">
+        <div className="absolute bottom-4 left-4 right-4 z-20 pointer-events-none flex items-center justify-start flex-wrap gap-2">
           <div className="pointer-events-auto max-w-full flex flex-wrap items-center gap-x-2.5 gap-y-1.5 px-3 py-1.5 rounded-xl bg-[#141414]/96 backdrop-blur-md border border-white/[0.14] shadow-2xl select-none text-[11px] text-[#c4c4c4]">
             <div className="flex items-center gap-0.5 pr-2 border-r border-white/[0.1] shrink-0">
               {(
@@ -1007,208 +1798,263 @@ export const PosterStage: React.FC = () => {
             </span>
           </div>
 
-          {/* Docked Excluded Shelf (Fanned Micro-Thumbnail Stack) & Always-Visible Parked REF Anchor */}
-          {excludedImages.length > 0 && (
-            <div
-              ref={shelfRef}
-              className="relative pointer-events-auto flex items-center gap-2 ml-2 shrink-0"
-            >
-              {/* Popover Filmstrip Shelf */}
-              <AnimatePresence>
-                {shelfOpen && (
-                  <motion.div
-                    initial={{ opacity: 0, y: 10, scale: 0.97 }}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    exit={{ opacity: 0, y: 8, scale: 0.97 }}
-                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                    className="absolute bottom-12 left-0 z-40 w-[min(640px,86vw)] rounded-xl bg-[#151515]/98 backdrop-blur-xl border border-white/[0.14] shadow-[0_20px_60px_rgba(0,0,0,0.75)] p-3 select-none"
-                  >
-                    <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-white/[0.08]">
-                      <div className="min-w-0">
-                        <div className="text-[12px] font-semibold text-[#f0f0f0]">
-                          {t.stage.shelfTitle} ({excludedImages.length})
-                        </div>
-                        <div className="text-[10px] text-[#9a9a9a] truncate">
-                          {t.stage.shelfSubtitle}
-                        </div>
-                      </div>
-                      {excludedImages.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={restoreAllExcluded}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[26px] rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-[#ececec] shrink-0 transition-colors"
-                        >
-                          <Undo2 className="w-3 h-3" />
-                          {t.stage.restoreAll}
-                        </button>
-                      )}
-                    </div>
+          {/* Always-Mounted Anchor Well for 0->1 Flight Targets & Drag-to-Shelf Capture */}
+          <div
+            ref={shelfDropTargetRef}
+            className="relative pointer-events-auto flex items-center gap-2 shrink-0 min-h-[38px]"
+          >
+            {/* Dynamic Drop-to-Shelve Magnetic Pill when 0 images are excluded and dragging */}
+            <AnimatePresence>
+              {showDragDropWell && (
+                <motion.div
+                  key="empty-shelf-drop-well"
+                  initial={{ opacity: 0, scale: 0.9, x: -8 }}
+                  animate={{
+                    opacity: 1,
+                    scale: activeDrag?.capturedByShelf ? 1.04 : 1,
+                    x: 0,
+                  }}
+                  exit={{ opacity: 0, scale: 0.92, x: -6 }}
+                  transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                  className={`inline-flex items-center gap-2 px-3.5 py-1.5 min-h-[38px] rounded-xl backdrop-blur-md border border-dashed shadow-2xl select-none text-[11px] font-medium transition-colors ${
+                    activeDrag?.capturedByShelf
+                      ? 'bg-[#242424]/98 border-white/60 text-white'
+                      : 'bg-[#141414]/94 border-white/25 text-[#c8c8c8]'
+                  }`}
+                >
+                  <Ban className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {activeDrag?.capturedByShelf
+                      ? t.stage.dropToShelveActive
+                      : t.stage.dropToShelve}
+                  </span>
+                </motion.div>
+              )}
+            </AnimatePresence>
 
-                    <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
-                      {excludedImages.map((item) => {
-                        const isItemRef =
-                          referenceMode === 'single-image' && referenceImageId === item.id;
-                        return (
-                          <div
-                            key={item.id}
-                            onClick={() => selectImage(item.id)}
-                            className={`w-[136px] shrink-0 rounded-lg p-1.5 bg-[#1b1b1b] border transition-colors cursor-pointer ${
-                              isItemRef
-                                ? 'border-[#e5a93c]/65 bg-[#1e1a12]'
-                                : selectedImageId === item.id
-                                  ? 'border-white/45'
-                                  : 'border-white/[0.08] hover:border-white/25'
-                            }`}
-                          >
-                            <div className="relative w-full h-[78px] rounded overflow-hidden bg-[#0e0e0e] flex items-center justify-center">
-                              <BitmapThumb
-                                bitmap={item.proxyBitmap}
-                                maxSide={180}
-                                className="w-full h-full object-cover"
-                              />
-                              {isItemRef && (
-                                <span className="absolute top-1 left-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[9px] font-bold shadow">
-                                  <Star className="w-2.5 h-2.5 fill-current" />
-                                  {t.common.refOnly}
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-1.5 text-[10px] font-medium text-[#e6e6e6] truncate">
-                              {item.name}
-                            </div>
-                            <div
-                              className="mt-1.5 flex items-center gap-1"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              <button
-                                type="button"
-                                onClick={() => setReferenceImage(item.id)}
-                                title={t.stage.setAsRef}
-                                aria-label={`${t.stage.setAsRef}: ${item.name}`}
-                                className={`flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded text-[10px] transition-colors ${
-                                  isItemRef
-                                    ? 'bg-[#e5a93c] text-[#111] font-semibold'
-                                    : 'bg-white/[0.07] hover:bg-white/[0.14] text-[#dcdcdc]'
-                                }`}
-                              >
-                                <Star
-                                  className={`w-3 h-3 ${isItemRef ? 'fill-current' : ''}`}
-                                />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setFocusedImage(item.id)}
-                                title={t.stage.focusCompare}
-                                aria-label={`${t.stage.focusCompare}: ${item.name}`}
-                                className="flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded bg-white/[0.07] hover:bg-white/[0.14] text-[#dcdcdc] transition-colors"
-                              >
-                                <Maximize2 className="w-3 h-3" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => toggleImageIncluded(item.id)}
-                                title={t.stage.restoreToStage}
-                                aria-label={`${t.stage.restoreToStage}: ${item.name}`}
-                                className="flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded bg-[#efefef] hover:bg-white text-[#111] transition-colors"
-                              >
-                                <Undo2 className="w-3 h-3" />
-                              </button>
-                              <InlineConfirmDeleteButton
-                                itemName={item.name}
-                                compact
-                                onConfirm={() => removeImage(item.id)}
-                              />
-                            </div>
+            {/* Docked Excluded Shelf (Fanned Micro-Thumbnail Stack) & Persistent Parked REF Anchor */}
+            {excludedImages.length > 0 && (
+              <div ref={shelfRef} className="relative flex items-center gap-2 shrink-0">
+                {/* Popover Filmstrip Shelf */}
+                <AnimatePresence>
+                  {shelfOpen && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 10, scale: 0.97 }}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      exit={{ opacity: 0, y: 8, scale: 0.97 }}
+                      transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+                      className="absolute bottom-12 left-0 z-40 w-[min(640px,86vw)] rounded-xl bg-[#151515]/98 backdrop-blur-xl border border-white/[0.14] shadow-[0_20px_60px_rgba(0,0,0,0.75)] p-3 select-none"
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 mb-2.5 border-b border-white/[0.08]">
+                        <div className="min-w-0">
+                          <div className="text-[12px] font-semibold text-[#f0f0f0]">
+                            {t.stage.shelfTitle} ({excludedImages.length})
                           </div>
-                        );
-                      })}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
+                          <div className="text-[10px] text-[#9a9a9a] truncate">
+                            {t.stage.shelfSubtitle}
+                          </div>
+                        </div>
+                        {excludedImages.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={restoreAllExcluded}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[26px] rounded-md bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium text-[#ececec] shrink-0 transition-colors"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            {t.stage.restoreAll}
+                          </button>
+                        )}
+                      </div>
 
-              {/* Docked Shelf Stack Pill (Fanned Live Micro-Thumbnails) */}
-              <button
-                type="button"
-                aria-expanded={shelfOpen}
-                onClick={() => setShelfOpen((v) => !v)}
-                title={t.stage.shelfTitle}
-                className={`inline-flex items-center gap-2 pl-2 pr-2.5 py-1.5 min-h-[38px] rounded-xl backdrop-blur-md border shadow-2xl select-none text-[11px] transition-colors ${
-                  shelfOpen
-                    ? 'bg-[#222222] border-white/30 text-white'
-                    : 'bg-[#141414]/96 border-white/[0.14] text-[#d4d4d4] hover:border-white/25 hover:text-white'
-                }`}
-              >
-                <div className="relative flex items-center h-6 w-8 shrink-0">
-                  {excludedImages.slice(0, 3).map((item, idx) => (
-                    <div
-                      key={item.id}
-                      style={{
-                        transform: `translateX(${idx * 5}px) rotate(${(idx - 1) * 5}deg)`,
-                        zIndex: 3 - idx,
-                      }}
-                      className="absolute left-0 w-5 h-5 rounded-[4px] overflow-hidden border border-white/25 shadow-md bg-[#0e0e0e]"
+                      <div className="flex items-stretch gap-2.5 overflow-x-auto pb-1">
+                        {excludedImages.map((item) => {
+                          const isItemRef =
+                            referenceMode === 'single-image' && referenceImageId === item.id;
+                          return (
+                            <div
+                              key={item.id}
+                              onClick={() => selectImage(item.id)}
+                              className={`w-[144px] shrink-0 rounded-lg p-1.5 bg-[#1b1b1b] border transition-colors cursor-pointer ${
+                                isItemRef
+                                  ? 'border-[#e5a93c]/65 bg-[#1e1a12]'
+                                  : selectedImageId === item.id
+                                    ? 'border-white/45'
+                                    : 'border-white/[0.08] hover:border-white/25'
+                              }`}
+                            >
+                              <div className="relative w-full h-[78px] rounded overflow-hidden bg-[#0e0e0e] flex items-center justify-center">
+                                <BitmapThumb
+                                  bitmap={item.proxyBitmap}
+                                  maxSide={180}
+                                  className="w-full h-full object-cover"
+                                />
+                                {isItemRef && (
+                                  <span className="absolute top-1 left-1 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[9px] font-bold shadow">
+                                    <Star className="w-2.5 h-2.5 fill-current" />
+                                    {t.common.refOnly}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1.5 text-[10px] font-medium text-[#e6e6e6] truncate">
+                                {item.name}
+                              </div>
+                              <div
+                                className="mt-1.5 flex items-center gap-1"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => setReferenceImage(item.id)}
+                                  title={t.stage.setAsRef}
+                                  aria-label={`${t.stage.setAsRef}: ${item.name}`}
+                                  className={`flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded text-[10px] transition-colors ${
+                                    isItemRef
+                                      ? 'bg-[#e5a93c] text-[#111] font-semibold'
+                                      : 'bg-white/[0.07] hover:bg-white/[0.14] text-[#dcdcdc]'
+                                  }`}
+                                >
+                                  <Star
+                                    className={`w-3 h-3 ${isItemRef ? 'fill-current' : ''}`}
+                                  />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setFocusedImage(item.id)}
+                                  title={t.stage.focusCompare}
+                                  aria-label={`${t.stage.focusCompare}: ${item.name}`}
+                                  className="flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded bg-white/[0.07] hover:bg-white/[0.14] text-[#dcdcdc] transition-colors"
+                                >
+                                  <Maximize2 className="w-3 h-3" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRestoreFromShelf(item.id)}
+                                  title={t.stage.restoreToStage}
+                                  aria-label={`${t.stage.restoreToStage}: ${item.name}`}
+                                  className="flex-1 inline-flex items-center justify-center py-1 min-h-[24px] rounded bg-[#efefef] hover:bg-white text-[#111] transition-colors"
+                                >
+                                  <Undo2 className="w-3 h-3" />
+                                </button>
+                                <InlineConfirmDeleteButton
+                                  itemName={item.name}
+                                  compact
+                                  onConfirm={() => removeImage(item.id)}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </motion.div>
+                  )}
+                </AnimatePresence>
+
+                {/* Docked Shelf Stack Pill with Zero-Remount Catch-Pulse */}
+                <motion.button
+                  type="button"
+                  aria-expanded={shelfOpen}
+                  initial={{ opacity: 0, scale: 0.92 }}
+                  animate={{
+                    opacity: 1,
+                    scale: activeDrag?.capturedByShelf ? 1.035 : 1,
+                  }}
+                  transition={{ type: 'spring', stiffness: 520, damping: 28 }}
+                  style={{ scale: activeDrag?.capturedByShelf ? undefined : shelfPillScale }}
+                  onClick={() => setShelfOpen((v) => !v)}
+                  title={t.stage.shelfTitle}
+                  className={`inline-flex items-center gap-2 pl-2 pr-2.5 py-1.5 min-h-[38px] rounded-xl backdrop-blur-md border shadow-2xl select-none text-[11px] transition-colors ${
+                    activeDrag?.capturedByShelf
+                      ? 'bg-[#242424] border-white/55 text-white'
+                      : shelfOpen
+                        ? 'bg-[#222222] border-white/30 text-white'
+                        : 'bg-[#141414]/96 border-white/[0.14] text-[#d4d4d4] hover:border-white/25 hover:text-white'
+                  }`}
+                >
+                  <motion.div
+                    style={{ scale: shelfStackScale }}
+                    className="relative flex items-center h-6 w-8 shrink-0"
+                  >
+                    {excludedImages.slice(0, 3).map((item, idx) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          transform: `translateX(${idx * 5}px) rotate(${(idx - 1) * 5}deg)`,
+                          zIndex: 3 - idx,
+                        }}
+                        className="absolute left-0 w-5 h-5 rounded-[4px] overflow-hidden border border-white/25 shadow-md bg-[#0e0e0e]"
+                      >
+                        <BitmapThumb
+                          bitmap={item.proxyBitmap}
+                          maxSide={48}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    ))}
+                  </motion.div>
+                  <span className="inline-flex items-center gap-1 font-medium whitespace-nowrap">
+                    <Ban className="w-3 h-3 text-[#a8a8a8]" />
+                    {activeDrag?.capturedByShelf
+                      ? t.stage.dropToShelveActive
+                      : t.stage.shelfLabel(excludedImages.length)}
+                  </span>
+                  <ChevronUp
+                    className={`w-3.5 h-3.5 text-[#9e9e9e] transition-transform ${
+                      shelfOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </motion.button>
+
+                {/* Persistent Active Parked REF Anchor Pill */}
+                {parkedRef && (
+                  <motion.div
+                    initial={{ opacity: 0, scale: 0.92, x: -6 }}
+                    animate={{ opacity: 1, scale: 1, x: 0 }}
+                    exit={{ opacity: 0, scale: 0.92 }}
+                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                    className="inline-flex items-center gap-2 pl-1.5 pr-2 py-1 min-h-[38px] rounded-xl bg-[#1b1710]/96 backdrop-blur-md border border-[#e5a93c]/45 shadow-2xl select-none max-w-[260px]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setFocusedImage(parkedRef.id)}
+                      title={t.stage.parkedRefPillTitle(parkedRef.name)}
+                      className="flex items-center gap-2 min-w-0 text-left group"
                     >
                       <BitmapThumb
-                        bitmap={item.proxyBitmap}
-                        maxSide={48}
-                        className="w-full h-full object-cover"
+                        bitmap={parkedRef.proxyBitmap}
+                        maxSide={64}
+                        className="w-6 h-6 rounded object-cover border border-[#e5a93c]/55 shrink-0"
                       />
-                    </div>
-                  ))}
-                </div>
-                <span className="inline-flex items-center gap-1 font-medium whitespace-nowrap">
-                  <Ban className="w-3 h-3 text-[#a8a8a8]" />
-                  {t.stage.shelfLabel(excludedImages.length)}
-                </span>
-                <ChevronUp
-                  className={`w-3.5 h-3.5 text-[#9e9e9e] transition-transform ${
-                    shelfOpen ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {/* Persistent Active Parked REF Anchor Pill (Guarantees REF is NEVER forgotten!) */}
-              {parkedRef && (
-                <div className="inline-flex items-center gap-2 pl-1.5 pr-2 py-1 min-h-[38px] rounded-xl bg-[#1b1710]/96 backdrop-blur-md border border-[#e5a93c]/45 shadow-2xl select-none max-w-[260px]">
-                  <button
-                    type="button"
-                    onClick={() => setFocusedImage(parkedRef.id)}
-                    title={t.stage.parkedRefPillTitle(parkedRef.name)}
-                    className="flex items-center gap-2 min-w-0 text-left group"
-                  >
-                    <BitmapThumb
-                      bitmap={parkedRef.proxyBitmap}
-                      maxSide={64}
-                      className="w-6 h-6 rounded object-cover border border-[#e5a93c]/55 shrink-0"
-                    />
-                    <div className="min-w-0 leading-tight">
-                      <div className="flex items-center gap-1">
-                        <Star className="w-2.5 h-2.5 text-[#e5a93c] fill-current shrink-0" />
-                        <span className="text-[10px] font-bold text-[#f1cb7d] shrink-0">
-                          {t.common.refOnly}
-                        </span>
+                      <div className="min-w-0 leading-tight">
+                        <div className="flex items-center gap-1">
+                          <Star className="w-2.5 h-2.5 text-[#e5a93c] fill-current shrink-0" />
+                          <span className="text-[10px] font-bold text-[#f1cb7d] shrink-0">
+                            {t.common.refOnly}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-[#e5e5e5] truncate group-hover:text-white">
+                          {parkedRef.name}
+                        </div>
                       </div>
-                      <div className="text-[10px] text-[#e5e5e5] truncate group-hover:text-white">
-                        {parkedRef.name}
-                      </div>
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => toggleImageIncluded(parkedRef.id)}
-                    title={t.stage.restoreToStage}
-                    aria-label={`${t.stage.restoreToStage}: ${parkedRef.name}`}
-                    className="p-1 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-md bg-[#e5a93c]/18 hover:bg-[#e5a93c]/32 text-[#f1cb7d] shrink-0 transition-colors"
-                  >
-                    <Undo2 className="w-3 h-3" />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreFromShelf(parkedRef.id)}
+                      title={t.stage.restoreToStage}
+                      aria-label={`${t.stage.restoreToStage}: ${parkedRef.name}`}
+                      className="p-1 min-w-[24px] min-h-[24px] flex items-center justify-center rounded-md bg-[#e5a93c]/18 hover:bg-[#e5a93c]/32 text-[#f1cb7d] shrink-0 transition-colors"
+                    >
+                      <Undo2 className="w-3 h-3" />
+                    </button>
+                  </motion.div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
+
+      {/* Concurrent Graded-Canvas Flight Ghost Layer (click ⊘ / drag-to-shelf tuck) */}
+      <FlightGhostLayer flights={flights} onArrive={handleFlightArrive} />
 
       {/* Floating Card Context Menu (Right-click or ⋯ button) */}
       <AnimatePresence>
@@ -1254,8 +2100,15 @@ export const PosterStage: React.FC = () => {
               type="button"
               role="menuitem"
               onClick={() => {
-                toggleImageIncluded(cardMenuTarget.id);
                 setCardMenu(null);
+                if (cardMenuTarget.includedInMatch) {
+                  const el = document.querySelector<HTMLElement>(
+                    `[data-stage-card-id="${CSS.escape(cardMenuTarget.id)}"]`
+                  );
+                  handleShelveCard(cardMenuTarget, el);
+                } else {
+                  handleRestoreFromShelf(cardMenuTarget.id);
+                }
               }}
               className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
             >

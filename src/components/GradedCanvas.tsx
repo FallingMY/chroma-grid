@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef } from 'react';
+import { useIsPresent } from 'motion/react';
 import { getChromaRenderer } from '@/engine';
 import { useProjectStore } from '@/store/useProjectStore';
 
@@ -11,61 +12,63 @@ interface GradedCanvasProps {
   maxDimension?: number;
 }
 
-export const GradedCanvas: React.FC<GradedCanvasProps> = ({
-  imageId,
-  naturalWidth,
-  naturalHeight,
-  bypass = false,
-  className = '',
-  maxDimension = 1024,
-}) => {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const globalTick = useProjectStore((s) => s.renderTick);
-  const imageTick = useProjectStore((s) => s.imageRenderTicks[imageId] ?? 0);
-  const globalHold = useProjectStore((s) => s.canvasSettings.showOriginalHold);
+export const GradedCanvas: React.FC<GradedCanvasProps> = React.memo(
+  ({
+    imageId,
+    naturalWidth,
+    naturalHeight,
+    bypass = false,
+    className = '',
+    maxDimension = 960,
+  }) => {
+    const canvasRef = useRef<HTMLCanvasElement>(null);
+    const isPresent = useIsPresent();
+    const globalTick = useProjectStore((s) => s.renderTick);
+    const imageTick = useProjectStore((s) => s.imageRenderTicks[imageId] ?? 0);
+    const globalHold = useProjectStore((s) => s.canvasSettings.showOriginalHold);
 
-  const effectiveBypass = bypass || globalHold;
+    const effectiveBypass = bypass || globalHold;
 
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    // useLayoutEffect paints synchronously before frame commit (zero 1-frame blank flash).
+    // Skipping when !isPresent keeps exiting cards' painted pixels intact during 160ms dissolve.
+    useLayoutEffect(() => {
+      if (!isPresent) return;
+      const canvas = canvasRef.current;
+      if (!canvas) return;
 
-    const aspect = naturalWidth / Math.max(1, naturalHeight);
-    let targetW = naturalWidth;
-    let targetH = naturalHeight;
-    if (Math.max(targetW, targetH) > maxDimension) {
-      if (targetW >= targetH) {
-        targetW = maxDimension;
-        targetH = Math.max(1, Math.round(maxDimension / aspect));
-      } else {
-        targetH = maxDimension;
-        targetW = Math.max(1, Math.round(maxDimension * aspect));
-      }
-    }
+      const renderer = getChromaRenderer();
+      renderer.renderToCanvas(imageId, canvas, {
+        bypass: effectiveBypass,
+        maxDisplayWidth: maxDimension,
+        maxDisplayHeight: maxDimension,
+      });
+    }, [
+      isPresent,
+      imageId,
+      naturalWidth,
+      naturalHeight,
+      maxDimension,
+      globalTick,
+      imageTick,
+      effectiveBypass,
+    ]);
 
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-    }
+    return (
+      <canvas
+        ref={canvasRef}
+        data-graded-canvas-id={imageId}
+        draggable={false}
+        className={className}
+        style={{
+          display: 'block',
+          width: '100%',
+          height: '100%',
+          objectFit: 'contain',
+          pointerEvents: 'none',
+        }}
+      />
+    );
+  }
+);
 
-    const renderer = getChromaRenderer();
-    renderer.renderToCanvas(imageId, canvas, {
-      bypass: effectiveBypass,
-      maxDisplayWidth: targetW,
-      maxDisplayHeight: targetH,
-    });
-  }, [imageId, naturalWidth, naturalHeight, maxDimension, globalTick, imageTick, effectiveBypass]);
-
-  return (
-    <canvas
-      ref={canvasRef}
-      className={className}
-      style={{
-        display: 'block',
-        width: '100%',
-        height: '100%',
-        objectFit: 'contain',
-      }}
-    />
-  );
-};
+GradedCanvas.displayName = 'GradedCanvas';

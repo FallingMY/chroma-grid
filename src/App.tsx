@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import { isMyGo, onFileDrop } from 'mygo-runtime';
 import { getHostBridge } from '@/bridge/hostBridge';
 import { events as mygoEvents, NativeFileBridge } from '@/mygo';
@@ -476,6 +476,7 @@ export const App: React.FC = () => {
   const alphaCount = includedImages.filter((i) => i.hasAlpha).length;
 
   return (
+    <MotionConfig reducedMotion="user">
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#0e0e0e] text-[#e8e8e8]">
       <input
         ref={globalFileInputRef}
@@ -582,6 +583,7 @@ export const App: React.FC = () => {
         onDismissToast={dismissToast}
       />
     </div>
+    </MotionConfig>
   );
 };
 

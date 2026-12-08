@@ -120,7 +120,8 @@ interface ProjectStore {
   removeImage: (id: string) => void;
   clearAllImages: () => void;
   disposeAllResources: () => void;
-  reorderImages: (sourceId: string, targetId: string) => void;
+  reorderImages: (sourceId: string, targetId: string, side?: 'before' | 'after') => void;
+  commitActiveOrder: (orderedActiveIds: string[]) => void;
   restoreAllExcluded: () => void;
 
   selectImage: (id: string | null) => void;
@@ -933,6 +934,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     pruneSoftDeletedPool(get().past, get().future);
 
     const remaining = state.images.filter((i) => i.id !== id);
+    const affectsOtherLuts =
+      state.referenceMode === 'consensus' || state.referenceImageId === id;
     const nextRefId =
       state.referenceImageId === id
         ? (remaining.find((i) => i.includedInMatch)?.id ?? remaining[0]?.id ?? null)
@@ -949,7 +952,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       selectedImageId: nextSelId,
       focusedImageId: nextFocusId,
     });
-    rebakeAllImageLutsImmediate(get, set);
+    if (affectsOtherLuts) {
+      rebakeAllImageLutsImmediate(get, set);
+    }
     const t = getTranslations().toasts;
     get().showToast(t.removed(target.name), 'info', {
       label: t.undoAction,
@@ -995,17 +1000,46 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
   },
 
-  reorderImages: (sourceId, targetId) => {
+  reorderImages: (sourceId, targetId, side = 'before') => {
     if (sourceId === targetId) return;
-    set((s) => {
-      const fromIdx = s.images.findIndex((i) => i.id === sourceId);
-      const toIdx = s.images.findIndex((i) => i.id === targetId);
-      if (fromIdx < 0 || toIdx < 0) return {};
-      const next = [...s.images];
-      const [moved] = next.splice(fromIdx, 1);
-      next.splice(toIdx, 0, moved);
-      return { images: next };
-    });
+    const state = get();
+    const fromIdx = state.images.findIndex((i) => i.id === sourceId);
+    const toIdx = state.images.findIndex((i) => i.id === targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+
+    const moving = state.images[fromIdx];
+    const without = state.images.filter((i) => i.id !== sourceId);
+    const targetPos = without.findIndex((i) => i.id === targetId);
+    if (targetPos < 0) return;
+
+    const insertAt = side === 'after' ? targetPos + 1 : targetPos;
+    const next = [...without];
+    next.splice(insertAt, 0, moving);
+
+    if (next.every((img, idx) => img.id === state.images[idx].id)) return;
+    get().commitHistory();
+    set({ images: next });
+  },
+
+  commitActiveOrder: (orderedActiveIds) => {
+    const state = get();
+    const byId = new Map(state.images.map((i) => [i.id, i]));
+    const activeSet = new Set(orderedActiveIds);
+    const nextActive: ImageItem[] = [];
+    for (const id of orderedActiveIds) {
+      const item = byId.get(id);
+      if (item && item.includedInMatch) nextActive.push(item);
+    }
+    const excluded = state.images.filter((i) => !i.includedInMatch || !activeSet.has(i.id));
+    const next = [...nextActive, ...excluded];
+    if (
+      next.length === state.images.length &&
+      next.every((img, idx) => img.id === state.images[idx].id)
+    ) {
+      return;
+    }
+    get().commitHistory();
+    set({ images: next });
   },
 
   selectImage: (id) => set({ selectedImageId: id }),
@@ -1087,7 +1121,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         selectedImageId: nextSelected,
       };
     });
-    rebakeAllImageLutsImmediate(get, set);
+    const needsAllRebake = state.referenceMode === 'consensus';
+    if (needsAllRebake) {
+      rebakeAllImageLutsImmediate(get, set);
+    } else {
+      rebakeSingleImageLut(get(), id, set);
+    }
 
     const t = getTranslations().toasts;
     if (!nextIncluded) {
