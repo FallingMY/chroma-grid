@@ -4,6 +4,55 @@ import { bind } from "mygo-runtime";
 
 // ---- Types ----
 
+/**
+ * LocalFilePayload carries a disk-read file's metadata and base64 bytes so the
+ * frontend can build a proxy bitmap while preserving the native sourcePath.
+ */
+export interface LocalFilePayload {
+  name: string;
+  path: string;
+  mime: string;
+  base64Data: string;
+}
+
+/** NativeBatchExportRequest configures a concurrent native batch export run. */
+export interface NativeBatchExportRequest {
+  outputDir: string;
+  tasks: NativeExportTask[];
+}
+
+/** NativeBatchExportResult aggregates outcomes across all tasks in deterministic order. */
+export interface NativeBatchExportResult {
+  exportedCount: number;
+  failedCount: number;
+  outputDir: string;
+  items: NativeExportItemResult[];
+}
+
+/** NativeExportItemResult reports per-file outcome for a native batch export job. */
+export interface NativeExportItemResult {
+  outputName: string;
+  outputPath: string;
+  width: number;
+  height: number;
+  error?: string;
+}
+
+/** NativeExportTask describes a single disk-to-disk 3D LUT grading and encoding job. */
+export interface NativeExportTask {
+  sourcePath: string;
+  outputName: string;
+  /** "auto" | "png" | "jpeg" | "webp" */
+  format: string;
+  /** 70..100 */
+  quality: number;
+  hasAlpha: boolean;
+  /** 33 */
+  lutSize: number;
+  /** little-endian Float32Array bytes (size^3 * 3 * 4 bytes) */
+  lutDataBase64: string;
+}
+
 /** RuntimeInfo reports desktop host details for HostBridge detection. */
 export interface RuntimeInfo {
   runtime: string;
@@ -19,22 +68,31 @@ export interface RuntimeInfo {
  * to the React/WebGL2 frontend via auto-generated typed bindings in src/mygo.ts.
  */
 export const NativeFileBridge = {
+  /** ExportBatchNative runs multi-core native disk-to-disk 3D LUT grading and encoding. */
+  exportBatchNative: bind<[NativeBatchExportRequest], NativeBatchExportResult>("NativeFileBridge.ExportBatchNative", (req: NativeBatchExportRequest) => [req]),
   /**
    * PickExportDirectory opens a native OS folder picker for batch lossless export.
    * Returns an empty string if the user cancels.
    */
-  pickExportDirectory: bind<[], string>("NativeFileBridge.PickExportDirectory", () => []),
+  pickExportDirectory: bind<[string, string], string>("NativeFileBridge.PickExportDirectory", (title: string, buttonLabel: string) => [title, buttonLabel]),
+  /**
+   * PickImportFiles opens a native OS multi-file picker restricted to supported image formats.
+   * Returns an empty slice if the user cancels.
+   */
+  pickImportFiles: bind<[string, string], string[]>("NativeFileBridge.PickImportFiles", (title: string, buttonLabel: string) => [title, buttonLabel]),
+  /** ReadLocalFileBase64 reads an image file from disk and returns its metadata and base64 payload. */
+  readLocalFileBase64: bind<[string], LocalFilePayload>("NativeFileBridge.ReadLocalFileBase64", (filePath: string) => [filePath]),
   runtimeInfo: bind<[], RuntimeInfo>("NativeFileBridge.RuntimeInfo", () => []),
   /**
    * SaveBase64File prompts a native OS Save dialog and writes binary data directly to disk.
    * Returns an empty string if the user cancels.
    */
-  saveBase64File: bind<[string, string], string>("NativeFileBridge.SaveBase64File", (defaultName: string, base64Data: string) => [defaultName, base64Data]),
+  saveBase64File: bind<[string, string, string], string>("NativeFileBridge.SaveBase64File", (defaultName: string, base64Data: string, title: string) => [defaultName, base64Data, title]),
   /**
    * SaveTextFile prompts a native OS Save dialog and writes UTF-8 text (.cube / .json).
    * Returns an empty string if the user cancels.
    */
-  saveTextFile: bind<[string, string], string>("NativeFileBridge.SaveTextFile", (defaultName: string, content: string) => [defaultName, content]),
+  saveTextFile: bind<[string, string, string], string>("NativeFileBridge.SaveTextFile", (defaultName: string, content: string, title: string) => [defaultName, content, title]),
   /** WriteBase64ToDirectory writes a single graded image or archive straight into dirPath. */
   writeBase64ToDirectory: bind<[string, string, string], string>("NativeFileBridge.WriteBase64ToDirectory", (dirPath: string, fileName: string, base64Data: string) => [dirPath, fileName, base64Data]),
 } as const;

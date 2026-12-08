@@ -33,6 +33,8 @@ export interface ImageItem {
   id: string;
   name: string;
   file: File;
+  /** Real local filesystem path when imported inside MyGo desktop runtime (enables native Go multi-core export) */
+  sourcePath?: string;
   naturalWidth: number;
   naturalHeight: number;
   hasAlpha: boolean;
@@ -48,6 +50,20 @@ export interface ImageItem {
   analysis: ImageAnalysis | null;
   /** Monotonic counter bumped whenever Stage 1 / analysis changes */
   revision: number;
+}
+
+/** Dedicated style reference image that never occupies the poster grid or batch exports */
+export interface ExternalReferenceItem {
+  id: string;
+  name: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  hasAlpha: boolean;
+  proxyBitmap: ImageBitmap;
+  proxyPixels: Uint8ClampedArray;
+  proxyWidth: number;
+  proxyHeight: number;
+  analysis: ImageAnalysis;
 }
 
 export interface CanvasSettings {

@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { FolderOutput, Archive, X, ShieldCheck, Sparkles } from 'lucide-react';
 import type { ExportFormat, ExportOptions } from '@/types/project';
 import { getHostBridge } from '@/bridge/hostBridge';
+import { useI18n } from '@/i18n/useI18n';
 import { PrecisionSlider } from './ui/PrecisionSlider';
 
 interface ExportModalProps {
@@ -24,7 +25,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   initialOptions,
   onConfirm,
 }) => {
-  const canWriteDir = getHostBridge().capabilities.canWriteDirectoryDirectly;
+  const { t } = useI18n();
+  const bridge = getHostBridge();
+  const canWriteDir = bridge.capabilities.canWriteDirectoryDirectly;
+  const isMyGoRuntime = bridge.capabilities.runtime === 'mygo';
   const [destination, setDestination] = useState<'directory' | 'zip'>(
     canWriteDir ? initialOptions.destination : 'zip'
   );
@@ -72,17 +76,17 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/[0.07]">
               <div>
                 <h2 id="export-modal-title" className="text-[14px] font-semibold text-[#f2f2f2]">
-                  批量导出原分辨率图片
+                  {t.exportModal.title}
                 </h2>
                 <p className="text-[11px] text-[#a0a0a0] mt-0.5">
-                  共 {imageCount} 张参与导出的原图（含 {alphaCount} 张透明 PNG 抠图）
+                  {t.exportModal.subtitle(imageCount, alphaCount)}
                 </p>
               </div>
               <button
                 type="button"
-                aria-label="关闭导出弹窗"
+                aria-label={t.exportModal.closeAria}
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.07] transition-colors"
+                className="p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.07] transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -91,12 +95,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             <div className="p-5 space-y-4">
               {imageCount === 0 && (
                 <div className="px-3 py-2 rounded-lg bg-red-500/12 border border-red-500/30 text-[11px] text-red-300">
-                  当前没有勾选参与导出的图片，请先在画布卡片上启用至少 1 张图片。
+                  {t.exportModal.zeroImagesWarn}
                 </div>
               )}
 
               <div className="space-y-1.5">
-                <label className="text-[11px] font-medium text-[#b5b5b5]">导出方式</label>
+                <label className="text-[11px] font-medium text-[#b5b5b5]">
+                  {t.exportModal.destinationLabel}
+                </label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -109,13 +115,13 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     } ${!canWriteDir ? 'opacity-40 cursor-not-allowed' : ''}`}
                   >
                     <div className="flex items-center gap-2 text-[12px] font-medium">
-                      <FolderOutput className="w-4 h-4" />
-                      直写本地文件夹
+                      <FolderOutput className="w-4 h-4 shrink-0" />
+                      <span>{t.exportModal.destDirectory}</span>
                     </div>
                     <p className="text-[10px] text-[#9a9a9a] mt-1 leading-relaxed">
                       {canWriteDir
-                        ? '选择目录逐张无损直存，无需解压'
-                        : '当前浏览器不支持目录直写，请用 ZIP'}
+                        ? t.exportModal.destDirectoryDesc
+                        : t.exportModal.destDirectoryUnsupported}
                     </p>
                   </button>
 
@@ -129,25 +135,27 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2 text-[12px] font-medium">
-                      <Archive className="w-4 h-4" />
-                      打包为 ZIP 下载
+                      <Archive className="w-4 h-4 shrink-0" />
+                      <span>{t.exportModal.destZip}</span>
                     </div>
                     <p className="text-[10px] text-[#9a9a9a] mt-1 leading-relaxed">
-                      零压缩高速归档，全浏览器通用
+                      {t.exportModal.destZipDesc}
                     </p>
                   </button>
                 </div>
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[11px] font-medium text-[#b5b5b5]">输出格式</label>
+                <label className="text-[11px] font-medium text-[#b5b5b5]">
+                  {t.exportModal.formatLabel}
+                </label>
                 <div className="grid grid-cols-4 gap-1.5">
                   {(
                     [
-                      { id: 'auto', label: '智能保持' },
-                      { id: 'png', label: 'PNG 无损' },
-                      { id: 'jpeg', label: 'JPEG' },
-                      { id: 'webp', label: 'WebP' },
+                      { id: 'auto', label: t.exportModal.formatAuto },
+                      { id: 'png', label: t.exportModal.formatPng },
+                      { id: 'jpeg', label: t.exportModal.formatJpeg },
+                      { id: 'webp', label: t.exportModal.formatWebp },
                     ] as const
                   ).map((item) => (
                     <button
@@ -166,14 +174,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                 </div>
                 {format === 'jpeg' && alphaCount > 0 && (
                   <p className="text-[11px] text-[#e5a93c]">
-                    注意：JPEG 不支持透明通道，透明底图片建议选择「智能保持」或「PNG 无损」。
+                    {t.exportModal.jpegAlphaWarn}
                   </p>
                 )}
               </div>
 
               {(format === 'jpeg' || format === 'webp' || format === 'auto') && (
                 <PrecisionSlider
-                  label="有损格式编码质量（JPEG / WebP）"
+                  label={t.exportModal.qualityLabel}
                   value={quality}
                   min={0.7}
                   max={1.0}
@@ -186,7 +194,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
 
               <div className="space-y-1.5">
                 <label htmlFor="export-suffix-input" className="text-[11px] font-medium text-[#b5b5b5]">
-                  文件名后缀
+                  {t.exportModal.suffixLabel}
                 </label>
                 <input
                   id="export-suffix-input"
@@ -201,7 +209,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-[#121212] border border-white/[0.06] text-[11px] text-[#a0a0a0] leading-relaxed">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#bdbdbd] shrink-0 mt-0.5" />
                 <span>
-                  后台独立线程串行解码原始分辨率，使用 Float32 3D LUT 直通变换 RGB，100% 保持原图清晰度与透明 PNG 无损透传。
+                  {isMyGoRuntime ? t.exportModal.guaranteeMyGo : t.exportModal.guaranteeWeb}
                 </span>
               </div>
             </div>
@@ -210,9 +218,9 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-1.5 rounded-lg text-[12px] text-[#b5b5b5] hover:text-white hover:bg-white/[0.06] transition-colors"
+                className="px-3.5 py-1.5 min-h-[28px] rounded-lg text-[12px] text-[#b5b5b5] hover:text-white hover:bg-white/[0.06] transition-colors"
               >
-                取消
+                {t.common.cancel}
               </button>
               <button
                 type="button"
@@ -222,10 +230,10 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   onClose();
                   onConfirm({ format, quality, suffix: suffix.trim(), destination });
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[12px] font-semibold disabled:opacity-35 transition-colors"
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 min-h-[28px] rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[12px] font-semibold disabled:opacity-35 transition-colors"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                {exporting ? '正在导出…' : '开始无损导出'}
+                {exporting ? t.exportModal.exporting : t.exportModal.startExport}
               </button>
             </div>
           </motion.div>

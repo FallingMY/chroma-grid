@@ -42,7 +42,7 @@
 ### 1. 双引擎色彩统一 + 无参考「共性均值」
 * **模式 A — 影调三区自然对齐（默认主力）**：面向内容跨度极大的多图混排，优先保证自然不毁肤色。结合 **Fritsch–Carlson 单调三次样条（PCHIP）** 明度对齐（斜率锁 `[0.65, 1.5]` 防过曝反相）、**带黑白端点衰减的阴影/中间调/高光三区色偏对齐**（保护纯白底与黑字不被染脏）、**只压高不硬拔的饱和度上限软压缩**，以及可选的 **Soft OKLab 2D MKL 色相主轴收束**。
 * **模式 B — 加权主色板重构（正定 3D TPS）**：通过幂次权重（$n_i^{0.35}$）确定性 K-Means++ 打破大面积纯色背景霸权，经明度加权匈牙利算法自动配对，再用**带纯黑/纯白与轻权重中性灰轴锚点的正定 3D 薄板样条（$K_{ij} = -r_{ij}$）**平滑重构整张图的主色系。
-* **全图共性均值（Consensus）**：没有参考图时，自动向全组图片的中位数影调与三区色偏收敛，再交由 Stage 3 统一推风格。
+* **独立「外部风格参考图」&amp; 全图共性均值**：支持导入剧照或情绪板至独立外部参考槽位（不占海报画布、永不混入批量导出）；无参考图时亦可切「共性均值」向全组影调中位数收敛，再交由 Stage 3 统一推风格。
 
 <p align="center">
   <img src="docs/assets/mode-b-swatch-mapper.png" alt="模式 B 交互式色块映射表与 Pin 锁定肤色/品牌色保护" width="100%" />
@@ -59,12 +59,9 @@
   <img src="docs/assets/focus-split-compare.png" alt="单图聚焦 Before / After 左右卷帘对比视图" width="100%" />
 </p>
 
-### 3. 独立 Worker 原分辨率直出 &amp; Adobe `.cube` 导出
-* **直写本地目录 / 零压缩 ZIP**：原始图片不常驻显存，导出时在独立 Web Worker 串行解码原分辨率（自动处理 EXIF 方向），Float32 三线性插值应用合并后的单张 33&sup3; LUT，写完即释放内存。
-* **Web + MyGo 桌面双栖桥接（`HostBridge`）**：
-  * **MyGo 桌面版**：自动调用原生操作系统目录/保存对话框（`mygo.Dialog`）直接写入硬盘。
-  * **纯 Web 浏览器版**：Chromium/Edge 下通过 File System Access API 直写本地文件夹，其余浏览器无缝降级零压缩 ZIP 归档。
-* **标准 `.cube` 3D LUT**：严格遵循 R-fastest 顺序与 6 位小数规范，可直接导入 Photoshop、Affinity Photo、AE 与 DaVinci Resolve。
+### 3. Go 多核原生并发直出、Web Worker 导出与中英双语界面
+* **Go 侧多核原生导出（MyGo 桌面版）**：桌面端导入或拖入本地文件自动保留源路径，批量导出时前端仅传 430 KB 的 `33³` Float32 LUT 给 Go，Go 使用多核 Goroutine 并发解码 PNG/JPEG/WebP（含纯 Go EXIF 方向矫正）并保持 Straight-Alpha 无损直写目标目录，彻底规避大文件 Base64 传输瓶颈。
+* **中英双语 &amp; 纯 Web 离线兼容**：完整支持 `中文 / English` 界面切换（自动跟随系统/浏览器语言并联动原生对话框标题）；浏览器端支持 File System Access 目录直写与零压缩 ZIP 兜底，以及一键 R-fastest 33&sup3; `.cube` 导出。
 
 ---
 

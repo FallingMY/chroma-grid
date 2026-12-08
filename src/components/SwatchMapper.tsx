@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Lock, Unlock, Eye, EyeOff, RotateCcw, ArrowRight, Pipette } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import type { SwatchCluster, SwatchMapping, Vec3 } from '@/types/color';
 
 interface SwatchMapperProps {
@@ -24,6 +25,7 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
   disabled = false,
   disabledReason,
 }) => {
+  const { t } = useI18n();
   const [editingId, setEditingId] = useState<string | null>(null);
 
   if (disabled && disabledReason) {
@@ -37,25 +39,25 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
   if (mappings.length === 0) {
     return (
       <div className="p-3 rounded-lg bg-[#161616] border border-white/[0.07] text-[11px] text-[#9e9e9e] leading-relaxed">
-        需要指定一张参考图以自动提取并配对主色块。
+        {t.swatchMapper.empty}
       </div>
     );
   }
 
   return (
     <div className={`space-y-2 ${disabled ? 'opacity-45 pointer-events-none' : ''}`}>
-      <div className="flex items-center justify-between">
-        <span className="text-[11px] font-medium text-[#c8c8c8]">
-          主色块映射（锁图标可保护肤色/品牌色）
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-[#c8c8c8] truncate">
+          {t.swatchMapper.title}
         </span>
         <button
           type="button"
           onClick={onResetMappings}
-          className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors"
-          title="恢复自动最优配对"
+          className="inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
+          title={t.swatchMapper.resetPairingTitle}
         >
           <RotateCcw className="w-3 h-3" />
-          重置配对
+          {t.swatchMapper.resetPairing}
         </button>
       </div>
 
@@ -82,7 +84,7 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
                   <span
                     className="w-6 h-6 rounded-md border border-white/15 shrink-0 shadow-inner"
                     style={{ backgroundColor: srcHex }}
-                    title={`原图主色 ${srcHex}`}
+                    title={t.swatchMapper.sourceTip(srcHex)}
                   />
                   <span className="font-mono text-[10px] text-[#a6a6a6] uppercase w-[52px]">
                     {srcHex}
@@ -112,21 +114,21 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
                 <button
                   type="button"
                   disabled={m.pinned || !m.enabled}
-                  aria-label={`选择第 ${rowIdx + 1} 组目标色`}
+                  aria-label={`${t.swatchMapper.targetPickTip} (#${rowIdx + 1})`}
                   onClick={() => setEditingId(isEditing ? null : m.id)}
                   className={`flex items-center gap-1.5 px-1.5 py-0.5 min-h-[28px] rounded-md border transition-colors ${
                     isEditing
                       ? 'border-white/40 bg-white/[0.07]'
                       : 'border-transparent hover:border-white/18 hover:bg-white/[0.04]'
                   } ${m.pinned ? 'cursor-default' : 'cursor-pointer'}`}
-                  title={m.pinned ? '已锁定为原色（解锁可恢复原目标色）' : '点击切换参考色或自定义目标色'}
+                  title={m.pinned ? t.swatchMapper.targetLockedTip : t.swatchMapper.targetPickTip}
                 >
                   <span
                     className="w-6 h-6 rounded-md border border-white/20 shrink-0"
                     style={{ backgroundColor: tgtHex }}
                   />
-                  <span className="font-mono text-[10px] text-[#dcdcdc] uppercase w-[52px] text-left">
-                    {m.pinned ? '已锁定' : tgtHex}
+                  <span className="font-mono text-[10px] text-[#dcdcdc] uppercase w-[52px] text-left truncate">
+                    {m.pinned ? t.common.locked : tgtHex}
                   </span>
                 </button>
 
@@ -134,14 +136,14 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
                 <motion.button
                   type="button"
                   whileTap={{ scale: 0.88 }}
-                  aria-label={m.pinned ? `取消锁定第 ${rowIdx + 1} 组原色` : `锁定第 ${rowIdx + 1} 组原色`}
+                  aria-label={`${m.pinned ? t.swatchMapper.unpinTip : t.swatchMapper.pinTip} (#${rowIdx + 1})`}
                   aria-pressed={m.pinned}
                   onClick={() => {
                     const nextPinned = !m.pinned;
                     onUpdateMapping(m.id, { pinned: nextPinned });
                     if (nextPinned && isEditing) setEditingId(null);
                   }}
-                  title={m.pinned ? '解锁并恢复原目标色' : '锁定原色（保护肤色/品牌色不变）'}
+                  title={m.pinned ? t.swatchMapper.unpinTip : t.swatchMapper.pinTip}
                   className={`p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-md transition-colors ${
                     m.pinned
                       ? 'bg-[#e5a93c]/20 text-[#e5a93c]'
@@ -154,10 +156,10 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
                 {/* Enable / Mute Toggle */}
                 <button
                   type="button"
-                  aria-label={m.enabled ? `停用第 ${rowIdx + 1} 组色块映射` : `启用第 ${rowIdx + 1} 组色块映射`}
+                  aria-label={`${m.enabled ? t.swatchMapper.muteTip : t.swatchMapper.unmuteTip} (#${rowIdx + 1})`}
                   aria-pressed={m.enabled}
                   onClick={() => onUpdateMapping(m.id, { enabled: !m.enabled })}
-                  title={m.enabled ? '停用此色块映射' : '重新启用此色块映射'}
+                  title={m.enabled ? t.swatchMapper.muteTip : t.swatchMapper.unmuteTip}
                   className={`p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-md transition-colors ${
                     m.enabled
                       ? 'text-[#9e9e9e] hover:text-white hover:bg-white/[0.07]'
@@ -180,14 +182,16 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
                   >
                     <div className="px-2.5 py-2 bg-[#141414] flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[10px] text-[#9c9c9c] mr-0.5">参考色:</span>
+                        <span className="text-[10px] text-[#9c9c9c] mr-0.5">
+                          {t.swatchMapper.refColors}
+                        </span>
                         {refPalette.map((refSwatch, idx) => {
                           const selected = m.refSwatchIndex === idx;
                           return (
                             <button
                               key={idx}
                               type="button"
-                              aria-label={`映射到参考色 ${refSwatch.srgbHex}`}
+                              aria-label={t.swatchMapper.mapToRefTip(refSwatch.srgbHex)}
                               onClick={() => {
                                 onUpdateMapping(m.id, {
                                   targetLab: refSwatch.lab,
@@ -202,7 +206,7 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
                                   : 'border-white/25'
                               }`}
                               style={{ backgroundColor: refSwatch.srgbHex }}
-                              title={`映射到参考色 ${refSwatch.srgbHex}`}
+                              title={t.swatchMapper.mapToRefTip(refSwatch.srgbHex)}
                             />
                           );
                         })}
@@ -210,13 +214,13 @@ export const SwatchMapper: React.FC<SwatchMapperProps> = ({
 
                       <label
                         className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[26px] rounded bg-[#242424] hover:bg-[#2d2d2d] text-[10px] text-[#e0e0e0] cursor-pointer shrink-0 border border-white/[0.1]"
-                        title="自定义目标色"
+                        title={t.swatchMapper.customColorTitle}
                       >
                         <Pipette className="w-3 h-3" />
-                        自选
+                        {t.common.custom}
                         <input
                           type="color"
-                          aria-label="自定义目标颜色"
+                          aria-label={t.swatchMapper.customColorTitle}
                           value={tgtHex}
                           onChange={(e) => {
                             onUpdateMapping(m.id, {

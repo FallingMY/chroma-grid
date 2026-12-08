@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Wand2,
@@ -8,9 +8,14 @@ import {
   FolderOpen,
   Star,
   Info,
+  ImagePlus,
+  RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { hexToOklab, oklabToHex } from '@/core/color';
+import { useI18n } from '@/i18n/useI18n';
 import { useProjectStore } from '@/store/useProjectStore';
+import type { ExternalReferenceItem } from '@/types/project';
 import { PrecisionSlider } from './ui/PrecisionSlider';
 import { SegmentedControl } from './ui/SegmentedControl';
 import { DiagnosticStrip } from './ui/DiagnosticStrip';
@@ -67,13 +72,170 @@ const ToggleRow: React.FC<ToggleRowProps> = ({
   </button>
 );
 
+const ExternalRefThumbnail: React.FC<{ bitmap: ImageBitmap }> = ({ bitmap }) => {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const maxSide = 96;
+    const scale = Math.min(
+      maxSide / Math.max(1, bitmap.width),
+      maxSide / Math.max(1, bitmap.height),
+      1
+    );
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    canvas.width = w;
+    canvas.height = h;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(bitmap, 0, 0, w, h);
+  }, [bitmap]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      className="w-12 h-12 rounded-md object-cover bg-[#0e0e0e] border border-white/15 shrink-0"
+    />
+  );
+};
+
+interface ExternalReferenceCardProps {
+  externalReference: ExternalReferenceItem | null;
+  onSelectFile: (file: File) => Promise<void>;
+  onClear: () => void;
+}
+
+const ExternalReferenceCard: React.FC<ExternalReferenceCardProps> = ({
+  externalReference,
+  onSelectFile,
+  onClear,
+}) => {
+  const { t } = useI18n();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragActive, setDragActive] = useState(false);
+
+  const handleFile = (file: File | undefined) => {
+    if (!file) return;
+    void onSelectFile(file);
+  };
+
+  return (
+    <div
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes('Files')) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragActive(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setDragActive(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (e.dataTransfer.files?.length) {
+          e.preventDefault();
+          e.stopPropagation();
+          setDragActive(false);
+          handleFile(e.dataTransfer.files[0]);
+        }
+      }}
+      className={`p-2.5 rounded-lg border transition-colors ${
+        dragActive
+          ? 'bg-[#221f16] border-[#e5a93c]'
+          : externalReference
+            ? 'bg-[#1a1814] border-[#e5a93c]/35'
+            : 'bg-[#171717] border-dashed border-white/[0.16]'
+      }`}
+    >
+      <input
+        ref={inputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          handleFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+
+      {!externalReference ? (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[#ececec]">
+              <ImagePlus className="w-3.5 h-3.5 text-[#e5a93c] shrink-0" />
+              {t.inspector.extRefCardTitle}
+            </span>
+          </div>
+          <p className="text-[10px] text-[#a0a0a0] leading-relaxed">
+            {t.inspector.extRefEmptyDesc}
+          </p>
+          <button
+            type="button"
+            onClick={() => inputRef.current?.click()}
+            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 px-2.5 min-h-[28px] rounded-md bg-[#242424] hover:bg-[#2f2f2f] border border-white/[0.12] text-[11px] font-medium text-[#f0f0f0] transition-colors"
+          >
+            <ImagePlus className="w-3.5 h-3.5 text-[#e5a93c]" />
+            <span>{t.inspector.extRefUpload}</span>
+          </button>
+        </div>
+      ) : (
+        <div className="flex items-center gap-2.5">
+          <ExternalRefThumbnail bitmap={externalReference.proxyBitmap} />
+          <div className="min-w-0 flex-1 space-y-1">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-[11px] font-medium text-[#f2f2f2] truncate">
+                {externalReference.name}
+              </span>
+              <span className="font-mono text-[9px] text-[#9e9e9e] shrink-0 tabular-nums">
+                {externalReference.naturalWidth}×{externalReference.naturalHeight}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-1.5 flex-wrap">
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-[#e5a93c]/18 border border-[#e5a93c]/35 text-[9px] font-medium text-[#f1cb7d]">
+                {t.inspector.extRefBadgeNote}
+              </span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => inputRef.current?.click()}
+                  title={t.inspector.extRefReplace}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 min-h-[24px] rounded bg-white/[0.06] hover:bg-white/[0.12] text-[10px] text-[#dedede] hover:text-white transition-colors"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  <span>{t.inspector.extRefReplace}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClear}
+                  title={t.inspector.extRefClear}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 min-h-[24px] rounded bg-white/[0.04] hover:bg-red-500/20 text-[10px] text-[#a8a8a8] hover:text-red-300 transition-colors"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                  <span>{t.inspector.extRefClear}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const InspectorPanel: React.FC = () => {
+  const { t } = useI18n();
   const presetInputRef = useRef<HTMLInputElement>(null);
 
   const images = useProjectStore((s) => s.images);
   const selectedImageId = useProjectStore((s) => s.selectedImageId);
   const referenceMode = useProjectStore((s) => s.referenceMode);
   const referenceImageId = useProjectStore((s) => s.referenceImageId);
+  const externalReference = useProjectStore((s) => s.externalReference);
   const matchMode = useProjectStore((s) => s.matchMode);
   const tonalParams = useProjectStore((s) => s.tonalParams);
   const paletteConfig = useProjectStore((s) => s.paletteConfig);
@@ -89,6 +251,8 @@ export const InspectorPanel: React.FC = () => {
 
   const setInspectorTab = useProjectStore((s) => s.setInspectorTab);
   const commitHistory = useProjectStore((s) => s.commitHistory);
+  const setExternalReferenceFromFile = useProjectStore((s) => s.setExternalReferenceFromFile);
+  const clearExternalReference = useProjectStore((s) => s.clearExternalReference);
 
   const updateSelectedStage1 = useProjectStore((s) => s.updateSelectedStage1);
   const resetSelectedStage1 = useProjectStore((s) => s.resetSelectedStage1);
@@ -122,8 +286,15 @@ export const InspectorPanel: React.FC = () => {
 
   const refTonal = getActiveReferenceTonal();
   const refPalette =
-    referenceMode === 'single-image' ? getActiveReferencePalette() : [];
+    referenceMode !== 'consensus' ? getActiveReferencePalette() : [];
   const effectiveMappings = selected ? getEffectiveMappingsForImage(selected.id) : [];
+
+  const refLabel =
+    referenceMode === 'consensus'
+      ? t.common.consensus
+      : referenceMode === 'external'
+        ? t.common.extRef
+        : t.common.reference;
 
   return (
     <aside
@@ -137,11 +308,11 @@ export const InspectorPanel: React.FC = () => {
             {isSelectedRef && (
               <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[9px] font-bold shrink-0">
                 <Star className="w-2.5 h-2.5 fill-current" />
-                REF
+                {t.common.refBadge}
               </span>
             )}
             <span className="text-[12px] font-medium text-[#f0f0f0] truncate">
-              {selected ? selected.name : '未选择图片'}
+              {selected ? selected.name : t.inspector.noSelection}
             </span>
           </div>
           {selected && (
@@ -157,22 +328,30 @@ export const InspectorPanel: React.FC = () => {
           sourcePalette={selected?.analysis?.palette ?? []}
           refPalette={refPalette}
           isReference={isSelectedRef}
-          refLabel={referenceMode === 'consensus' ? '共性均值' : '参考图'}
+          refLabel={refLabel}
           reanalyzing={selected !== null && reanalyzingImageId === selected.id}
         />
+
+        {referenceMode === 'external' && (
+          <ExternalReferenceCard
+            externalReference={externalReference}
+            onSelectFile={setExternalReferenceFromFile}
+            onClear={clearExternalReference}
+          />
+        )}
 
         {/* 3-Stage Pipeline Tabs */}
         <SegmentedControl
           layoutId="inspector-stage-tab"
-          ariaLabel="调色阶段切换"
+          ariaLabel={t.inspector.stageTabsAria}
           fullWidth
           size="sm"
           value={inspectorTab}
           onChange={setInspectorTab}
           options={[
-            { value: 'stage1', label: '① 预处理' },
-            { value: 'stage2', label: '② 色彩统一' },
-            { value: 'stage3', label: '③ 全局定调' },
+            { value: 'stage1', label: t.inspector.tabStage1 },
+            { value: 'stage2', label: t.inspector.tabStage2 },
+            { value: 'stage3', label: t.inspector.tabStage3 },
           ]}
         />
       </div>
@@ -191,27 +370,27 @@ export const InspectorPanel: React.FC = () => {
             >
               {!selected ? (
                 <p className="text-[11px] text-[#9a9a9a] py-8 text-center">
-                  导入并在画布点击选中任意图片后，即可进行单图预处理。
+                  {t.inspector.stage1Empty}
                 </p>
               ) : (
                 <>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#dcdcdc]">
-                      单图基准校正（作用于当前选中图）
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#dcdcdc] truncate">
+                      {t.inspector.stage1Title}
                     </span>
                     <button
                       type="button"
                       onClick={resetSelectedStage1}
-                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors"
+                      className="inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      重置
+                      {t.common.reset}
                     </button>
                   </div>
 
                   <ToggleRow
-                    label="自动预拉齐"
-                    description="轻度自动纠正严重偏色与过暗/过灰曝光，保留主体氛围"
+                    label={t.inspector.autoPreNorm}
+                    description={t.inspector.autoPreNormDesc}
                     checked={selected.stage1.autoPreNormalize}
                     onChange={(v) => {
                       commitHistory();
@@ -221,8 +400,8 @@ export const InspectorPanel: React.FC = () => {
 
                   <div className="p-3 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
                     <PrecisionSlider
-                      label="曝光补偿"
-                      tooltip="线性光圈曝光调整（EV）"
+                      label={t.inspector.exposure}
+                      tooltip={t.inspector.exposureTip}
                       value={selected.stage1.exposure}
                       min={-2}
                       max={2}
@@ -234,8 +413,8 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="暗部黑位"
-                      tooltip="平滑调整画面最暗部端点"
+                      label={t.inspector.blacks}
+                      tooltip={t.inspector.blacksTip}
                       value={selected.stage1.blacks}
                       min={-0.5}
                       max={0.5}
@@ -246,8 +425,8 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="亮部白位"
-                      tooltip="平滑调整画面高光端点"
+                      label={t.inspector.whites}
+                      tooltip={t.inspector.whitesTip}
                       value={selected.stage1.whites}
                       min={-0.5}
                       max={0.5}
@@ -261,8 +440,8 @@ export const InspectorPanel: React.FC = () => {
 
                   <div className="p-3 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
                     <PrecisionSlider
-                      label="白平衡 · 色温"
-                      tooltip="基于线性 LMS 光谱缩放，校正偏蓝/偏黄同时保护高光纯白"
+                      label={t.inspector.wbTemp}
+                      tooltip={t.inspector.wbTempTip}
                       value={selected.stage1.temp}
                       min={-1}
                       max={1}
@@ -274,8 +453,8 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="白平衡 · 色调"
-                      tooltip="校正荧光灯偏绿或偏品红"
+                      label={t.inspector.wbTint}
+                      tooltip={t.inspector.wbTintTip}
                       value={selected.stage1.tint}
                       min={-1}
                       max={1}
@@ -291,10 +470,10 @@ export const InspectorPanel: React.FC = () => {
                   <button
                     type="button"
                     onClick={applySelectedStage1ToAll}
-                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg bg-[#202020] hover:bg-[#2a2a2a] border border-white/[0.09] text-[11px] font-medium text-[#e4e4e4] transition-colors"
+                    className="w-full inline-flex items-center justify-center gap-1.5 py-2 min-h-[32px] rounded-lg bg-[#202020] hover:bg-[#2a2a2a] border border-white/[0.09] text-[11px] font-medium text-[#e4e4e4] transition-colors"
                   >
                     <CopyCheck className="w-3.5 h-3.5" />
-                    将当前单图预处理应用到全部图片
+                    {t.inspector.applyStage1All}
                   </button>
                 </>
               )}
@@ -312,39 +491,37 @@ export const InspectorPanel: React.FC = () => {
             >
               {!hasImages ? (
                 <p className="text-[11px] text-[#9a9a9a] py-8 text-center">
-                  先导入多张图片或载入测试集，再调节色彩统一参数。
+                  {t.inspector.stage2Empty}
                 </p>
               ) : (
                 <>
                   {isSelectedRef && (
                     <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-[#1f1c14] border border-[#e5a93c]/35 text-[11px] text-[#ecd097] leading-relaxed">
                       <Info className="w-3.5 h-3.5 shrink-0 mt-0.5 text-[#e5a93c]" />
-                      <span>
-                        当前选中图是参考基准（REF），它本身保持原色，调整下方参数将驱动其余目标图向它对齐。
-                      </span>
+                      <span>{t.inspector.selectedIsRefHint}</span>
                     </div>
                   )}
 
                   {matchMode === 'tonal' ? (
                     <>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-[#dcdcdc]">
-                          影调三区自然对齐
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#dcdcdc] truncate">
+                          {t.inspector.tonalTitle}
                         </span>
                         <button
                           type="button"
                           onClick={resetTonalParams}
-                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
                         >
                           <RotateCcw className="w-3 h-3" />
-                          重置
+                          {t.common.reset}
                         </button>
                       </div>
 
                       <div className="p-3 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
                         <PrecisionSlider
-                          label="明度与反差对齐"
-                          tooltip="单调平滑曲线（PCHIP）对齐暗/中/亮位，带防过曝护栏"
+                          label={t.inspector.lumaAlign}
+                          tooltip={t.inspector.lumaAlignTip}
                           value={tonalParams.lumaStrength}
                           min={0}
                           max={1}
@@ -354,8 +531,8 @@ export const InspectorPanel: React.FC = () => {
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="暗部环境色对齐"
-                          tooltip="将阴影区的冷暖色偏拉向参考基准，纯黑文字自动保护"
+                          label={t.inspector.shadowTint}
+                          tooltip={t.inspector.shadowTintTip}
                           value={tonalParams.shadowTintStrength}
                           min={0}
                           max={1}
@@ -367,8 +544,8 @@ export const InspectorPanel: React.FC = () => {
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="中间调色偏对齐"
-                          tooltip="温和统一主体肤色与中性区域的色温基调"
+                          label={t.inspector.midtoneTint}
+                          tooltip={t.inspector.midtoneTintTip}
                           value={tonalParams.midtoneTintStrength}
                           min={0}
                           max={1}
@@ -380,8 +557,8 @@ export const InspectorPanel: React.FC = () => {
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="亮部高光色对齐"
-                          tooltip="统一高光氛围色，纯白背景自动保护不染脏"
+                          label={t.inspector.highlightTint}
+                          tooltip={t.inspector.highlightTintTip}
                           value={tonalParams.highlightTintStrength}
                           min={0}
                           max={1}
@@ -396,8 +573,8 @@ export const InspectorPanel: React.FC = () => {
 
                       <div className="p-3 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
                         <PrecisionSlider
-                          label="高饱和度上限压齐"
-                          tooltip="只柔和压缩过艳的荧光色，不强行拉爆低饱和照片"
+                          label={t.inspector.chromaCeiling}
+                          tooltip={t.inspector.chromaCeilingTip}
                           value={tonalParams.chromaCeilingStrength}
                           min={0}
                           max={1}
@@ -409,8 +586,8 @@ export const InspectorPanel: React.FC = () => {
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="色相主轴收束"
-                          tooltip="将杂乱撞色轻度旋向参考图主色轴（Soft OKLab MKL）"
+                          label={t.inspector.huePull}
+                          tooltip={t.inspector.huePullTip}
                           value={tonalParams.huePullStrength}
                           min={0}
                           max={1}
@@ -423,36 +600,36 @@ export const InspectorPanel: React.FC = () => {
                     </>
                   ) : (
                     <>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-semibold text-[#dcdcdc]">
-                          主色板定向重构
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-[#dcdcdc] truncate">
+                          {t.inspector.paletteTitle}
                         </span>
                         <button
                           type="button"
                           onClick={resetPaletteConfig}
-                          className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors"
+                          className="inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
                         >
                           <RotateCcw className="w-3 h-3" />
-                          重置
+                          {t.common.reset}
                         </button>
                       </div>
 
                       <div className="p-3 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
                         <PrecisionSlider
-                          label="提取主色数量"
-                          tooltip="加权聚类提取的代表色块数量（3–8 色）"
+                          label={t.inspector.swatchCount}
+                          tooltip={t.inspector.swatchCountTip}
                           value={paletteConfig.kCount}
                           min={3}
                           max={8}
                           step={1}
                           defaultValue={5}
-                          formatValue={(v) => `${Math.round(v)} 色`}
+                          formatValue={(v) => t.inspector.swatchCountUnit(Math.round(v))}
                           onChange={(kCount) => updatePaletteConfig({ kCount: Math.round(kCount) })}
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="色系重构强度"
-                          tooltip="控制向目标色板靠拢的整体幅度"
+                          label={t.inspector.paletteStrength}
+                          tooltip={t.inspector.paletteStrengthTip}
                           value={paletteConfig.strength}
                           min={0}
                           max={1}
@@ -462,8 +639,8 @@ export const InspectorPanel: React.FC = () => {
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="前置明度对齐"
-                          tooltip="在重映射色系前先对齐明暗结构"
+                          label={t.inspector.preLuma}
+                          tooltip={t.inspector.preLumaTip}
                           value={paletteConfig.preLumaStrength}
                           min={0}
                           max={1}
@@ -473,8 +650,8 @@ export const InspectorPanel: React.FC = () => {
                           onInteractionStart={commitHistory}
                         />
                         <PrecisionSlider
-                          label="色彩过渡平滑度"
-                          tooltip="值越大过渡越柔和自然，值越小越精准贴近目标色块（3D TPS 正则项 λ）"
+                          label={t.inspector.smoothness}
+                          tooltip={t.inspector.smoothnessTip}
                           value={paletteConfig.smoothnessLambda}
                           min={0.005}
                           max={0.5}
@@ -490,8 +667,8 @@ export const InspectorPanel: React.FC = () => {
 
                       <div className="space-y-1.5">
                         <ToggleRow
-                          label="锁定黑/白/中性灰轴"
-                          description="防止灰卡、纯白纸底与中性文字出现偏色"
+                          label={t.inspector.lockNeutral}
+                          description={t.inspector.lockNeutralDesc}
                           checked={paletteConfig.preserveNeutralAxis}
                           onChange={(v) => {
                             commitHistory();
@@ -499,8 +676,8 @@ export const InspectorPanel: React.FC = () => {
                           }}
                         />
                         <ToggleRow
-                          label="仅迁移色相与饱和度"
-                          description="完全保持原图明暗层次不变"
+                          label={t.inspector.chromaOnly}
+                          description={t.inspector.chromaOnlyDesc}
                           checked={paletteConfig.chromaOnly}
                           onChange={(v) => {
                             commitHistory();
@@ -518,9 +695,7 @@ export const InspectorPanel: React.FC = () => {
                         onResetMappings={resetSelectedSwatchMappings}
                         disabled={!selected || isSelectedRef}
                         disabledReason={
-                          isSelectedRef
-                            ? '当前选中的是参考图（REF）。点击画布中任意其他目标图，即可单独编辑或锁定其肤色/品牌色块映射。'
-                            : undefined
+                          isSelectedRef ? t.inspector.swatchRefDisabledReason : undefined
                         }
                       />
                     </>
@@ -529,9 +704,9 @@ export const InspectorPanel: React.FC = () => {
                   {/* Per-Image Match Strength Override */}
                   {selected && !isSelectedRef && (
                     <div className="p-3 rounded-lg bg-[#171717] border border-white/[0.07] space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-medium text-[#c4c4c4]">
-                          单图对齐强度覆盖
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-medium text-[#c4c4c4] truncate">
+                          {t.inspector.perImageStrengthTitle}
                         </span>
                         {selected.matchStrengthOverride !== null && (
                           <button
@@ -540,17 +715,17 @@ export const InspectorPanel: React.FC = () => {
                               commitHistory();
                               setSelectedMatchStrengthOverride(null);
                             }}
-                            className="text-[10px] text-[#a3a3a3] hover:text-white"
+                            className="inline-flex items-center px-2 py-0.5 min-h-[24px] rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
                           >
-                            恢复跟随全局
+                            {t.inspector.restoreGlobalStrength}
                           </button>
                         )}
                       </div>
                       <PrecisionSlider
                         label={
                           selected.matchStrengthOverride === null
-                            ? '跟随全局强度'
-                            : '当前单图自定义倍率'
+                            ? t.inspector.followGlobalStrength
+                            : t.inspector.customImageStrength
                         }
                         value={selected.matchStrengthOverride ?? 1}
                         min={0}
@@ -580,27 +755,27 @@ export const InspectorPanel: React.FC = () => {
             >
               {!hasImages ? (
                 <p className="text-[11px] text-[#9a9a9a] py-8 text-center">
-                  先导入图片后，在此叠加统一的全局海报风格定调。
+                  {t.inspector.stage3Empty}
                 </p>
               ) : (
                 <>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#dcdcdc]">
-                      全局风格定调（同步作用于全部图片）
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold text-[#dcdcdc] truncate">
+                      {t.inspector.stage3Title}
                     </span>
                     <button
                       type="button"
                       onClick={resetGlobalGrade}
-                      className="inline-flex items-center gap-1 px-1.5 py-1 rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors"
+                      className="inline-flex items-center gap-1 px-2 py-1 min-h-[24px] rounded text-[10px] text-[#a3a3a3] hover:text-white hover:bg-white/[0.06] transition-colors shrink-0"
                     >
                       <RotateCcw className="w-3 h-3" />
-                      重置全局
+                      {t.inspector.resetGlobal}
                     </button>
                   </div>
 
                   <div className="p-3 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
                     <PrecisionSlider
-                      label="全局色温（冷 / 暖）"
+                      label={t.inspector.globalTemp}
                       value={globalGrade.temp}
                       min={-1}
                       max={1}
@@ -612,7 +787,7 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="全局色调（绿 / 品红）"
+                      label={t.inspector.globalTint}
                       value={globalGrade.tint}
                       min={-1}
                       max={1}
@@ -624,8 +799,8 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="全局对比度"
-                      tooltip="围绕中灰的平滑 S 曲线反差调节"
+                      label={t.inspector.globalContrast}
+                      tooltip={t.inspector.globalContrastTip}
                       value={globalGrade.contrast}
                       min={-1}
                       max={1}
@@ -636,8 +811,8 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="全局饱和度"
-                      tooltip="保明度感知色度缩放"
+                      label={t.inspector.globalSaturation}
+                      tooltip={t.inspector.globalSaturationTip}
                       value={globalGrade.saturation}
                       min={-1}
                       max={1}
@@ -648,8 +823,8 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <PrecisionSlider
-                      label="暗部雾感抬升（Matte / Fade）"
-                      tooltip="柔和抬高黑位底色，快速统一不同材质照片的暗部质感"
+                      label={t.inspector.matteFade}
+                      tooltip={t.inspector.matteFadeTip}
                       value={globalGrade.matteFade}
                       min={0}
                       max={0.15}
@@ -664,10 +839,10 @@ export const InspectorPanel: React.FC = () => {
                   <div className="space-y-2">
                     <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#c4c4c4]">
                       <Wand2 className="w-3.5 h-3.5 text-[#9a9a9a]" />
-                      双色调氛围（Split Toning）
+                      {t.inspector.splitToning}
                     </div>
                     <HueToneControl
-                      label="暗部倾向色"
+                      label={t.inspector.splitShadow}
                       hue={globalGrade.splitShadowHue}
                       strength={globalGrade.splitShadowStrength}
                       defaultHue={220}
@@ -678,7 +853,7 @@ export const InspectorPanel: React.FC = () => {
                       onInteractionStart={commitHistory}
                     />
                     <HueToneControl
-                      label="亮部倾向色"
+                      label={t.inspector.splitHighlight}
                       hue={globalGrade.splitHighlightHue}
                       strength={globalGrade.splitHighlightStrength}
                       defaultHue={45}
@@ -717,7 +892,7 @@ export const InspectorPanel: React.FC = () => {
           className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 min-h-[30px] rounded-md bg-[#1b1b1b] hover:bg-[#262626] border border-white/[0.08] text-[11px] text-[#cccccc] hover:text-white transition-colors"
         >
           <FolderOpen className="w-3.5 h-3.5" />
-          载入预设
+          {t.inspector.loadPreset}
         </button>
         <button
           type="button"
@@ -725,7 +900,7 @@ export const InspectorPanel: React.FC = () => {
           className="flex-1 inline-flex items-center justify-center gap-1.5 py-1.5 min-h-[30px] rounded-md bg-[#1b1b1b] hover:bg-[#262626] border border-white/[0.08] text-[11px] text-[#cccccc] hover:text-white transition-colors"
         >
           <Save className="w-3.5 h-3.5" />
-          保存预设
+          {t.inspector.savePreset}
         </button>
       </div>
     </aside>

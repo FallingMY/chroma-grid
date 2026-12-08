@@ -1,6 +1,7 @@
 import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info, Loader2 } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import type { ExportProgress } from '@/types/project';
 
 interface FloatingStatusProps {
@@ -9,6 +10,7 @@ interface FloatingStatusProps {
 }
 
 export const FloatingStatus: React.FC<FloatingStatusProps> = ({ progress, toast }) => {
+  const { t } = useI18n();
   const pct =
     progress.total > 0 ? Math.min(100, Math.round((progress.current / progress.total) * 100)) : 0;
 
@@ -32,7 +34,7 @@ export const FloatingStatus: React.FC<FloatingStatusProps> = ({ progress, toast 
               <div className="flex items-center gap-2 text-[#f0f0f0] min-w-0">
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-[#e5e5e5] shrink-0" />
                 <span className="truncate font-medium">
-                  正在无损导出 {progress.current}/{progress.total}
+                  {t.status.exportingProgress(progress.current, progress.total)}
                 </span>
               </div>
               <span className="font-mono text-[11px] text-[#b0b0b0] tabular-nums">{pct}%</span>

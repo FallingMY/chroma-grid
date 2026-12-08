@@ -22,7 +22,7 @@
 ---
 
 <p align="center">
-  <img src="docs/assets/hero-studio.png" alt="ChromaGrid Studio Overview — 6 heterogeneous poster assets harmonized on a neutral dark canvas" width="100%" />
+  <img src="docs/assets/hero-studio-en.png" alt="ChromaGrid Studio Overview — 6 heterogeneous poster assets harmonized on a neutral dark canvas" width="100%" />
 </p>
 
 ## Why ChromaGrid?
@@ -42,10 +42,10 @@ When placing photos from different cameras, lighting environments, and stock sou
 ### 1. Dual-Engine Color Harmonization + Collective Consensus
 * **Mode A — Natural Tonal-Zone Alignment**: Built for heterogeneous real-world photos where skin tones and natural lighting must never break. Combines **Fritsch–Carlson monotone cubic PCHIP** lightness alignment (with `[0.65, 1.5]` slope guardrails), **endpoint-rolled-off three-zone tint matching** (shadows / midtones / highlights, protecting pure white backgrounds and black text), **one-way Chroma Ceiling compression** (softly tames neon oversaturation without forcing muted images), and optional **Soft OKLab 2D MKL hue-axis convergence**.
 * **Mode B — Weighted Palette Refactoring (3D TPS)**: Breaks area-dominance bias via power-weighted ($n_i^{0.35}$) deterministic K-Means++ clustering, lightness-weighted Hungarian pairing, and a **positive-definite regularized 3D Thin Plate Spline** ($K_{ij} = -r_{ij}$ with fixed black/white &amp; soft neutral-axis anchors).
-* **Collective Consensus Mode**: No reference photo? Converge all included images toward their component-wise tonal &amp; tint median first, then push unified aesthetics globally in Stage 3.
+* **Dedicated External Style Reference &amp; Collective Consensus**: Drop a film still or moodboard into the off-grid **External Ref** slot (never occupies the poster canvas, never included in batch exports), or use **Collective Consensus** to converge all images toward their tonal median before pushing unified aesthetics in Stage 3.
 
 <p align="center">
-  <img src="docs/assets/mode-b-swatch-mapper.png" alt="Mode B Swatch Mapper with Pinned Skin/Brand Color Protection" width="100%" />
+  <img src="docs/assets/mode-b-swatch-mapper-en.png" alt="Mode B Swatch Mapper with Pinned Skin/Brand Color Protection" width="100%" />
 </p>
 
 * **Interactive Swatch Mapper**: Click the lock icon (**Pin**) on any extracted swatch to protect skin tones or brand colors with zero AI masking (unpinning losslessly restores the original target color), reconnect any swatch to a different reference swatch or custom hex color, or mute individual control points.
@@ -56,15 +56,12 @@ When placing photos from different cameras, lighting environments, and stock sou
 * **Straight-Alpha PNG Iron Rule**: Pixels with `alpha <= 0.05` are excluded from all tonal/palette statistics and passed through untouched during both WebGL2 compositing and full-resolution export — zero black or white halo fringes on cutouts.
 
 <p align="center">
-  <img src="docs/assets/focus-split-compare.png" alt="Focus Split Curtain Comparison Modal — Before vs After" width="100%" />
+  <img src="docs/assets/focus-split-compare-en.png" alt="Focus Split Curtain Comparison Modal — Before vs After" width="100%" />
 </p>
 
-### 3. Full-Resolution Worker Export &amp; Standard Adobe `.cube` 3D LUT
-* **Direct Folder Export or Zero-Compression ZIP**: Original files stay untouched on disk until export. A dedicated Web Worker decodes each image serially at full original resolution (`imageOrientation: 'from-image'`, `premultiplyAlpha: 'none'`), applies Float32 trilinear interpolation of the unified 33&sup3; LUT, and frees memory immediately.
-* **Dual Runtime HostBridge**:
-  * Inside the **MyGo Desktop App**, exports invoke native OS folder/save dialogs (`mygo.Dialog`) and write directly to disk via Go.
-  * Inside **Chromium / Edge browsers**, exports use the File System Access API (`showDirectoryPicker`) for direct folder writes, with an automatic store-mode ZIP fallback everywhere else.
-* **Industry-Standard `.cube` Export**: R-fastest `33 × 33 × 33` 3D LUT ready for Photoshop, Affinity Photo, After Effects, and DaVinci Resolve.
+### 3. Multi-Core Go Native Export, Worker Export &amp; Standard Adobe `.cube` 3D LUT
+* **Native Multi-Core Go Export (Desktop Mode)**: Inside the MyGo desktop app, imported or dropped local files retain their disk paths; batch exports transmit only the compact `33³` Float32 LUT (~430 KB) to Go, which decodes full-res PNG/JPEG/WebP with pure-Go EXIF orientation correction and grades straight-alpha pixels concurrently across CPU cores directly to disk.
+* **Web Mode &amp; Bilingual UI**: Full `English / 简体中文` UI switching (auto-detects OS locale via `mygo-runtime` or browser language), File System Access direct folder output with zero-compression ZIP fallback, and 1-click R-fastest 33&sup3; `.cube` LUT export.
 
 ---
 

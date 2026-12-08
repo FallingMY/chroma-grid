@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { Loader2 } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import type { SwatchCluster, TonalStats } from '@/types/color';
 
 interface DiagnosticStripProps {
@@ -39,6 +40,8 @@ export const DiagnosticStrip: React.FC<DiagnosticStripProps> = ({
   refLabel,
   reanalyzing = false,
 }) => {
+  const { t } = useI18n();
+
   const srcPts = useMemo(
     () => (sourceStats ? buildPolylinePoints(sourceStats.lumaHistogram, 152, 34) : ''),
     [sourceStats]
@@ -55,45 +58,45 @@ export const DiagnosticStrip: React.FC<DiagnosticStripProps> = ({
   if (!sourceStats) {
     return (
       <div className="px-3 py-2.5 rounded-lg bg-[#171717] border border-white/[0.06] text-[11px] text-[#969696]">
-        导入并选中图片后，在此实时对照参考影调与主色板
+        {t.diagnostic.empty}
       </div>
     );
   }
 
   return (
     <div className="p-2.5 rounded-lg bg-[#161616] border border-white/[0.07] space-y-2">
-      <div className="flex items-center justify-between text-[10px]">
-        <div className="flex items-center gap-2 text-[#b0b0b0]">
-          <span className="inline-flex items-center gap-1">
+      <div className="flex items-center justify-between text-[10px] gap-1">
+        <div className="flex items-center gap-2 text-[#b0b0b0] min-w-0">
+          <span className="inline-flex items-center gap-1 shrink-0">
             <span className="w-2 h-[2px] bg-[#ececec] rounded-full" />
-            当前
+            {t.common.current}
           </span>
           {!isReference && refStats && (
-            <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-[2px] bg-[#e5a93c] rounded-full" />
-              {refLabel}
+            <span className="inline-flex items-center gap-1 truncate">
+              <span className="w-2 h-[2px] bg-[#e5a93c] rounded-full shrink-0" />
+              <span className="truncate">{refLabel}</span>
             </span>
           )}
           {reanalyzing && (
-            <span className="inline-flex items-center gap-1 text-[#e5a93c]">
+            <span className="inline-flex items-center gap-1 text-[#e5a93c] shrink-0">
               <Loader2 className="w-2.5 h-2.5 animate-spin" />
-              重算统计
+              {t.diagnostic.reanalyzing}
             </span>
           )}
         </div>
         <span
-          className="font-mono tabular-nums text-[#9c9c9c]"
-          title="暗/中/亮明度分位 (2%/50%/98%) 与高饱和度分位 (90%)"
+          className="font-mono tabular-nums text-[#9c9c9c] shrink-0"
+          title={t.diagnostic.metricsTooltip}
         >
-          影调 {Math.round(sourceStats.l02 * 100)}·{Math.round(sourceStats.l50 * 100)}·
-          {Math.round(sourceStats.l98 * 100)} · 饱和 {(sourceStats.c90 * 100).toFixed(0)}
+          {t.diagnostic.lumaPrefix} {Math.round(sourceStats.l02 * 100)}/{Math.round(sourceStats.l50 * 100)}/
+          {Math.round(sourceStats.l98 * 100)} {t.diagnostic.satPrefix} {(sourceStats.c90 * 100).toFixed(0)}
         </span>
       </div>
 
       <div className="flex items-center gap-2.5">
         <svg
           viewBox="0 0 152 34"
-          aria-label="明度分布对比波形"
+          aria-label={t.diagnostic.histogramAria}
           className="w-[152px] h-[34px] shrink-0 rounded bg-[#101010] border border-white/[0.05]"
           preserveAspectRatio="none"
         >
@@ -121,7 +124,7 @@ export const DiagnosticStrip: React.FC<DiagnosticStripProps> = ({
 
         <div className="flex-1 min-w-0 space-y-1.5">
           <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-[#a0a0a0] w-6 shrink-0">当前</span>
+            <span className="text-[10px] text-[#a0a0a0] w-7 shrink-0">{t.diagnostic.srcShort}</span>
             <div className="flex-1 flex h-3 rounded overflow-hidden border border-white/[0.1]">
               {sourcePalette.length > 0 ? (
                 sourcePalette.map((s, idx) => (
@@ -129,7 +132,7 @@ export const DiagnosticStrip: React.FC<DiagnosticStripProps> = ({
                     key={idx}
                     className="flex-1 h-full"
                     style={{ backgroundColor: s.srgbHex }}
-                    title={`当前主色 ${s.srgbHex}`}
+                    title={`${t.common.current} ${s.srgbHex}`}
                   />
                 ))
               ) : (
@@ -139,7 +142,7 @@ export const DiagnosticStrip: React.FC<DiagnosticStripProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <span className="text-[10px] text-[#e5a93c] w-6 shrink-0">参考</span>
+            <span className="text-[10px] text-[#e5a93c] w-7 shrink-0">{t.diagnostic.refShort}</span>
             <div className="flex-1 flex h-3 rounded overflow-hidden border border-white/[0.1]">
               {refPalette.length > 0 ? (
                 refPalette.map((s, idx) => (
@@ -147,12 +150,12 @@ export const DiagnosticStrip: React.FC<DiagnosticStripProps> = ({
                     key={idx}
                     className="flex-1 h-full"
                     style={{ backgroundColor: s.srgbHex }}
-                    title={`参考主色 ${s.srgbHex}`}
+                    title={`${refLabel} ${s.srgbHex}`}
                   />
                 ))
               ) : (
-                <div className="flex-1 bg-[#1d1d1d] flex items-center justify-center text-[9px] text-[#8a8a8a]">
-                  共性均值
+                <div className="flex-1 bg-[#1d1d1d] flex items-center justify-center text-[9px] text-[#8a8a8a] truncate px-1">
+                  {refLabel}
                 </div>
               )}
             </div>

@@ -1,4 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
+import { useI18n } from '@/i18n/useI18n';
 
 interface PrecisionSliderProps {
   label: string;
@@ -34,8 +35,11 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
   onInteractionStart,
   compact = false,
 }) => {
+  const { locale } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState(false);
+  const resetHint = locale === 'zh-CN' ? '双击重置为默认值' : 'Double-click to reset';
+  const resetShort = locale === 'zh-CN' ? '双击重置' : 'Double-click to reset';
 
   const clampAndStep = useCallback(
     (raw: number, fine: boolean) => {
@@ -112,17 +116,17 @@ export const PrecisionSlider: React.FC<PrecisionSliderProps> = ({
       <div className="flex items-center justify-between mb-0.5 gap-2">
         <button
           type="button"
-          title={tooltip ? `${tooltip}（双击重置）` : '双击重置为默认值'}
+          title={tooltip ? `${tooltip} (${resetShort})` : resetHint}
           onDoubleClick={resetToDefault}
-          className="text-[11px] font-medium tracking-wide text-[#bcbcbc] hover:text-white transition-colors text-left truncate py-0.5"
+          className="inline-flex items-center min-h-[24px] text-[11px] font-medium tracking-wide text-[#bcbcbc] hover:text-white transition-colors text-left truncate py-0.5"
         >
           {label}
         </button>
         <button
           type="button"
-          title="双击重置为默认值"
+          title={resetHint}
           onDoubleClick={resetToDefault}
-          className={`font-mono text-[11px] tabular-nums shrink-0 py-0.5 transition-colors ${
+          className={`inline-flex items-center min-h-[24px] font-mono text-[11px] tabular-nums shrink-0 py-0.5 transition-colors ${
             dragging
               ? 'text-white'
               : isModified

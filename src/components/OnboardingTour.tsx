@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
   Sparkles,
@@ -13,21 +13,10 @@ import {
   Star,
   HelpCircle,
 } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import { useProjectStore } from '@/store/useProjectStore';
 
 export const ONBOARDING_STORAGE_KEY = 'chromagrid_onboarding_v1';
-
-interface TourStep {
-  id: string;
-  targetSelector: string;
-  title: string;
-  subtitle: string;
-  body: string;
-  tip: string;
-  icon: React.ReactNode;
-  preferredSide: 'bottom' | 'left' | 'right' | 'top';
-  onEnter?: () => void;
-}
 
 interface Rect {
   top: number;
@@ -43,53 +32,16 @@ interface OnboardingTourProps {
   onFinishTour: () => void;
 }
 
-const TOUR_STEPS: Array<Omit<TourStep, 'icon' | 'onEnter'>> = [
-  {
-    id: 'stage',
-    targetSelector: '[data-tour="poster-stage"]',
-    title: '海报语境画布与参考基准',
-    subtitle: 'Step 1 / 5',
-    body: '带金色 REF 徽标的图片是整组海报的色彩基准。点击任意卡片悬停或选中后，可星标切换参考图、拖拽卡片换位检查相邻色差，并在左下角切换排版与透明棋盘格。',
-    tip: '双击任意图片卡片，可随时进入大图卷帘对照视图。',
-    preferredSide: 'right',
-  },
-  {
-    id: 'modes',
-    targetSelector: '[data-tour="mode-controls"]',
-    title: '双核心模式 + 共性均值',
-    subtitle: 'Step 2 / 5',
-    body: '「影调三区」最适合异源照片自然融合、不毁肤色；「色板重构」可定向改写主色系并逐块锁定肤色或品牌色；没有参考图时切「共性均值」让全图向中性一致收敛。',
-    tip: '键盘按 1 / 2 可瞬时在两种核心引擎间切换。',
-    preferredSide: 'bottom',
-  },
-  {
-    id: 'inspector',
-    targetSelector: '[data-tour="inspector-panel"]',
-    title: '三段式调色与实时微诊断',
-    subtitle: 'Step 3 / 5',
-    body: '严格按「① 单图预处理 → ② 色彩统一 → ③ 全局定调」推进。顶部微诊断条实时对比当前图与参考图的影调波形与 5 色主色板，一眼定位色差来源。',
-    tip: '双击任意滑块可瞬时归零，Shift 拖动精细微调，Ctrl/Cmd + Z 随时撤销。',
-    preferredSide: 'left',
-  },
-  {
-    id: 'compare',
-    targetSelector: '[data-tour="compare-controls"]',
-    title: '0ms 原图对比与海报底色',
-    subtitle: 'Step 4 / 5',
-    body: '按住「看原图」按钮或键盘 Space / \\ 键，以零延迟硬切比对调色前后差异（严禁淡入淡出干扰色准）。右侧可随时切换黑/灰/米白/自定义海报底色。',
-    tip: '透明底 PNG 抠图会自动隔离透明像素，贴合任意海报底色零白边。',
-    preferredSide: 'bottom',
-  },
-  {
-    id: 'export',
-    targetSelector: '[data-tour="export-controls"]',
-    title: '原分辨率无损直出 & .cube LUT',
-    subtitle: 'Step 5 / 5',
-    body: '点击「导出原图」即可在独立后台线程逐张解码原始分辨率，支持直接写入本地文件夹或打包 ZIP；也可导出标准 33 点 .cube 3D LUT 直接拖入 Photoshop / DaVinci。',
-    tip: '随时可点击右上角 ? 图标重新查看快捷键或重开本引导。',
-    preferredSide: 'bottom',
-  },
-];
+const STEP_META: Record<
+  'stage' | 'modes' | 'inspector' | 'compare' | 'export',
+  { targetSelector: string; preferredSide: 'bottom' | 'left' | 'right' | 'top' }
+> = {
+  stage: { targetSelector: '[data-tour="poster-stage"]', preferredSide: 'right' },
+  modes: { targetSelector: '[data-tour="mode-controls"]', preferredSide: 'bottom' },
+  inspector: { targetSelector: '[data-tour="inspector-panel"]', preferredSide: 'left' },
+  compare: { targetSelector: '[data-tour="compare-controls"]', preferredSide: 'bottom' },
+  export: { targetSelector: '[data-tour="export-controls"]', preferredSide: 'bottom' },
+};
 
 function getStepIcon(id: string): React.ReactNode {
   switch (id) {
@@ -112,6 +64,7 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
   onDeclineTour,
   onFinishTour,
 }) => {
+  const { t } = useI18n();
   const [stepIndex, setStepIndex] = useState(0);
   const [targetRect, setTargetRect] = useState<Rect | null>(null);
   const [viewport, setViewport] = useState({
@@ -125,7 +78,14 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
   const setInspectorOpen = useProjectStore((s) => s.setInspectorOpen);
   const setInspectorTab = useProjectStore((s) => s.setInspectorTab);
 
-  const steps = TOUR_STEPS;
+  const steps = useMemo(
+    () =>
+      t.onboarding.steps.map((s) => ({
+        ...s,
+        ...STEP_META[s.id],
+      })),
+    [t]
+  );
   const currentStep = steps[stepIndex];
   const currentStepId = currentStep?.id ?? '';
   const currentSelector = currentStep?.targetSelector ?? '';
@@ -285,9 +245,9 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                 </div>
                 <button
                   type="button"
-                  aria-label="暂不引导，自行探索"
+                  aria-label={t.onboarding.decline}
                   onClick={onDeclineTour}
-                  className="p-1.5 rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.07] transition-colors"
+                  className="p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.07] transition-colors"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -297,25 +257,27 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                 id="onboarding-welcome-title"
                 className="mt-4 text-[17px] font-semibold tracking-tight text-[#f4f4f4]"
               >
-                欢迎来到 ChromaGrid
+                {t.onboarding.welcomeTitle}
               </h2>
               <p className="mt-2 text-[12px] text-[#a8a8a8] leading-relaxed">
-                这是专为多图海报拼贴设计的纯数学无损色彩统一工作台。需要花 <span className="text-[#ececec] font-medium">60 秒</span>，让我用一组真实素材带你走一遍核心工作流吗？
+                {t.onboarding.welcomeDescPre}
+                <span className="text-[#ececec] font-medium">{t.onboarding.welcomeDuration}</span>
+                {t.onboarding.welcomeDescPost}
               </p>
 
               {/* Micro preview of what's inside */}
               <div className="mt-4 grid grid-cols-3 gap-2 text-[10px] text-[#b0b0b0]">
                 <div className="p-2 rounded-lg bg-[#1b1b1b] border border-white/[0.06]">
-                  <div className="font-semibold text-[#ececec]">双模式对齐</div>
-                  <div className="text-[#8e8e8e] mt-0.5">影调三区 &amp; 色板</div>
+                  <div className="font-semibold text-[#ececec]">{t.onboarding.card1Title}</div>
+                  <div className="text-[#8e8e8e] mt-0.5">{t.onboarding.card1Sub}</div>
                 </div>
                 <div className="p-2 rounded-lg bg-[#1b1b1b] border border-white/[0.06]">
-                  <div className="font-semibold text-[#ececec]">零延迟对比</div>
-                  <div className="text-[#8e8e8e] mt-0.5">Space &amp; 卷帘视图</div>
+                  <div className="font-semibold text-[#ececec]">{t.onboarding.card2Title}</div>
+                  <div className="text-[#8e8e8e] mt-0.5">{t.onboarding.card2Sub}</div>
                 </div>
                 <div className="p-2 rounded-lg bg-[#1b1b1b] border border-white/[0.06]">
-                  <div className="font-semibold text-[#ececec]">原图无损出</div>
-                  <div className="text-[#8e8e8e] mt-0.5">直写目录 / .cube</div>
+                  <div className="font-semibold text-[#ececec]">{t.onboarding.card3Title}</div>
+                  <div className="text-[#8e8e8e] mt-0.5">{t.onboarding.card3Sub}</div>
                 </div>
               </div>
 
@@ -328,10 +290,10 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                 >
                   <span>
                     {loadingFiles
-                      ? '正在准备演示素材…'
+                      ? t.onboarding.preparingDemo
                       : imagesCount === 0
-                        ? '开始交互式引导（自动载入 6 张演示图）'
-                        : '开始 5 步交互式引导'}
+                        ? t.onboarding.startWithDemo
+                        : t.onboarding.startTour}
                   </span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
@@ -342,18 +304,20 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                   className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl bg-[#1d1d1d] hover:bg-[#262626] border border-white/[0.08] text-[#c8c8c8] hover:text-white text-[12px] font-medium transition-colors"
                 >
                   <Compass className="w-3.5 h-3.5" />
-                  <span>不用了，我自己探索</span>
+                  <span>{t.onboarding.decline}</span>
                 </button>
               </div>
 
               <div className="mt-4 pt-3 border-t border-white/[0.06] flex items-center gap-1.5 text-[11px] text-[#969696]">
                 <HelpCircle className="w-3.5 h-3.5 shrink-0 text-[#a8a8a8]" />
                 <span>
-                  随时可点击顶部右上角 <strong className="text-[#dcdcdc]">?</strong> 图标（或按{' '}
+                  {t.onboarding.helpHintPre}
+                  <strong className="text-[#dcdcdc]">?</strong>
+                  {t.onboarding.helpHintMid}
                   <kbd className="px-1 py-0.5 rounded bg-white/[0.08] font-mono text-[10px] text-[#e0e0e0]">
                     Shift + ?
                   </kbd>
-                  ）重新查看引导与快捷键。
+                  {t.onboarding.helpHintPost}
                 </span>
               </div>
             </div>
@@ -367,7 +331,7 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
           key="onboarding-tour"
           role="dialog"
           aria-modal="true"
-          aria-label={`功能引导：${currentStep.title}`}
+          aria-label={`${currentStep.subtitle} - ${currentStep.title}`}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
@@ -440,9 +404,9 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                 </div>
                 <button
                   type="button"
-                  aria-label="退出引导"
+                  aria-label={t.onboarding.exitAria}
                   onClick={onFinishTour}
-                  className="p-1.5 rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.07]"
+                  className="p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.07]"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -451,28 +415,32 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
               <p className="text-[12px] text-[#c2c2c2] leading-relaxed">{currentStep.body}</p>
 
               <div className="px-2.5 py-1.5 rounded-lg bg-[#1d1d1d] border border-white/[0.06] text-[11px] text-[#a8a8a8]">
-                <span className="text-[#e5a93c] font-medium mr-1">技巧:</span>
+                <span className="text-[#e5a93c] font-medium mr-1">{t.onboarding.tipPrefix}</span>
                 {currentStep.tip}
               </div>
             </div>
 
             {/* Footer Controls & Step Dots */}
-            <div className="px-4 py-3 border-t border-white/[0.07] bg-[#121212] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            <div className="px-4 py-2.5 border-t border-white/[0.07] bg-[#121212] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-0.5">
                 {steps.map((s, idx) => (
                   <button
                     key={s.id}
                     type="button"
-                    aria-label={`跳到第 ${idx + 1} 步：${s.title}`}
+                    aria-label={`${s.subtitle}: ${s.title}`}
                     onClick={() => setStepIndex(idx)}
-                    className={`h-1.5 rounded-full transition-all ${
-                      idx === stepIndex
-                        ? 'w-5 bg-[#f0f0f0]'
-                        : idx < stepIndex
-                          ? 'w-1.5 bg-white/45'
-                          : 'w-1.5 bg-white/18 hover:bg-white/35'
-                    }`}
-                  />
+                    className="min-h-[24px] px-1 flex items-center justify-center rounded"
+                  >
+                    <span
+                      className={`block h-1.5 rounded-full transition-all ${
+                        idx === stepIndex
+                          ? 'w-5 bg-[#f0f0f0]'
+                          : idx < stepIndex
+                            ? 'w-1.5 bg-white/45'
+                            : 'w-1.5 bg-white/18 hover:bg-white/35'
+                      }`}
+                    />
+                  </button>
                 ))}
               </div>
 
@@ -481,18 +449,18 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                   <button
                     type="button"
                     onClick={() => setStepIndex((i) => i - 1)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] text-[#bdbdbd] hover:text-white hover:bg-white/[0.07] transition-colors"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[28px] rounded-lg text-[11px] text-[#bdbdbd] hover:text-white hover:bg-white/[0.07] transition-colors"
                   >
                     <ArrowLeft className="w-3 h-3" />
-                    上一步
+                    {t.common.prev}
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={onFinishTour}
-                    className="px-2.5 py-1.5 rounded-lg text-[11px] text-[#9a9a9a] hover:text-white transition-colors"
+                    className="px-2.5 py-1.5 min-h-[28px] rounded-lg text-[11px] text-[#9a9a9a] hover:text-white transition-colors"
                   >
-                    跳过
+                    {t.common.skip}
                   </button>
                 )}
 
@@ -500,19 +468,19 @@ export const OnboardingTour: React.FC<OnboardingTourProps> = ({
                   <button
                     type="button"
                     onClick={() => setStepIndex((i) => i + 1)}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[11px] font-semibold transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[28px] rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[11px] font-semibold transition-colors"
                   >
-                    下一步
+                    {t.common.next}
                     <ArrowRight className="w-3 h-3" />
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={onFinishTour}
-                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[11px] font-semibold transition-colors"
+                    className="inline-flex items-center gap-1 px-3 py-1.5 min-h-[28px] rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[11px] font-semibold transition-colors"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    开始创作
+                    {t.onboarding.finishBtn}
                   </button>
                 )}
               </div>

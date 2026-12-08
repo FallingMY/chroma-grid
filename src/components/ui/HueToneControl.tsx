@@ -1,4 +1,5 @@
 import React from 'react';
+import { useI18n } from '@/i18n/useI18n';
 import { PrecisionSlider } from './PrecisionSlider';
 
 interface HueToneControlProps {
@@ -25,6 +26,7 @@ export const HueToneControl: React.FC<HueToneControlProps> = ({
   onStrengthChange,
   onInteractionStart,
 }) => {
+  const { t } = useI18n();
   return (
     <div className="p-2.5 rounded-lg bg-[#181818] border border-white/[0.06] space-y-1">
       <div className="flex items-center justify-between">
@@ -44,7 +46,7 @@ export const HueToneControl: React.FC<HueToneControlProps> = ({
       </div>
 
       <PrecisionSlider
-        label="色相"
+        label={t.inspector.hueLabel}
         value={hue}
         min={0}
         max={360}
@@ -59,7 +61,7 @@ export const HueToneControl: React.FC<HueToneControlProps> = ({
       />
 
       <PrecisionSlider
-        label="注入强度"
+        label={t.inspector.strengthLabel}
         value={strength}
         min={0}
         max={0.3}

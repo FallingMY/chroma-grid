@@ -33,6 +33,7 @@ export interface BatchExportResult {
   destination: ExportDestination;
   directoryName?: string;
   zipFileName?: string;
+  usedNativeEngine?: boolean;
 }
 
 interface PendingJob {
@@ -134,6 +135,17 @@ function sanitizeFilenameSegment(input: string): string {
  * Builds a filesystem-safe output filename with optional suffix and extension,
  * deduplicating collisions case-insensitively when `usedNames` is provided.
  */
+function inferTargetExtension(item: ImageItem, format: ExportFormat): string {
+  if (format === 'png') return 'png';
+  if (format === 'jpeg') return 'jpg';
+  if (format === 'webp') return 'png'; // Go stdlib lossless fallback
+  // 'auto'
+  if (item.hasAlpha) return 'png';
+  const lower = item.name.toLowerCase();
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'jpg';
+  return 'png';
+}
+
 export function buildOutputFilename(
   originalName: string,
   suffix: string,
@@ -268,6 +280,67 @@ export async function exportBatchImages(
     }
 
     const usedNames = new Set<string>();
+
+    // Fast path inside MyGo Desktop: if all items have real local source paths,
+    // delegate multi-core full-res decoding + Float32 3D LUT grading straight to Go!
+    const canUseNativeEngine =
+      bridge.capabilities.supportsNativeBatchExport &&
+      tasks.every((t) => Boolean(t.item.sourcePath));
+
+    if (canUseNativeEngine) {
+      onProgress({
+        active: true,
+        current: 0,
+        total,
+        currentName: dir.name,
+        phase: 'grading',
+      });
+      try {
+        const nativeTasks = tasks.map(({ item, fullLut }) => {
+          const ext = inferTargetExtension(item, options.format);
+          const fileName = buildOutputFilename(item.name, options.suffix, ext, usedNames);
+          return {
+            sourcePath: item.sourcePath!,
+            outputName: fileName,
+            format: options.format,
+            quality: Math.round(options.quality * 100),
+            hasAlpha: item.hasAlpha,
+            lutSize: fullLut.size,
+            lutData: fullLut.data,
+          };
+        });
+        const res = await bridge.exportBatchNative(dir, nativeTasks);
+        if (res.failedCount > 0 && res.exportedCount === 0) {
+          throw new Error(res.errors[0] || 'Native Go export failed');
+        }
+        onProgress({
+          active: false,
+          current: res.exportedCount,
+          total,
+          currentName: '',
+          phase: 'done',
+        });
+        return {
+          cancelled: false,
+          exportedCount: res.exportedCount,
+          destination: 'directory',
+          directoryName: dir.name,
+          usedNativeEngine: true,
+        };
+      } catch (err) {
+        const errorMsg = err instanceof Error ? err.message : String(err);
+        onProgress({
+          active: false,
+          current: 0,
+          total,
+          currentName: '',
+          phase: 'error',
+          error: errorMsg,
+        });
+        throw err;
+      }
+    }
+
     let currentIndex = 0;
     let currentName = '';
 

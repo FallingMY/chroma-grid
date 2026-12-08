@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Upload,
@@ -15,29 +15,185 @@ import {
   Grid2x2Check,
   GripVertical,
 } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 import { useProjectStore } from '@/store/useProjectStore';
-import type { ImageItem } from '@/types/project';
+import type { ImageItem, LayoutMode } from '@/types/project';
 import { GradedCanvas } from './GradedCanvas';
+
+const CARD_DRAG_MIME = 'application/x-chromagrid-card';
+
+function getClampedAspect(item: ImageItem): number {
+  const raw = item.naturalWidth / Math.max(1, item.naturalHeight);
+  return Math.max(0.25, Math.min(4, raw));
+}
+
+/**
+ * Shortest-Column Multi-Track Flex Masonry distributor.
+ * Deterministically places each image in the column with the smallest accumulated
+ * relative height sum(1 / clampedAspect) so every column stays balanced with zero gaps.
+ */
+function buildMasonryColumns(images: ImageItem[], columnCount: number): ImageItem[][] {
+  const cols = Math.max(1, Math.floor(columnCount));
+  const buckets: ImageItem[][] = Array.from({ length: cols }, () => []);
+  const heights: number[] = Array.from({ length: cols }, () => 0);
+
+  for (const item of images) {
+    let shortestIdx = 0;
+    let shortestHeight = heights[0];
+    for (let c = 1; c < cols; c++) {
+      if (heights[c] < shortestHeight - 1e-6) {
+        shortestHeight = heights[c];
+        shortestIdx = c;
+      }
+    }
+    buckets[shortestIdx].push(item);
+    heights[shortestIdx] += 1 / getClampedAspect(item);
+  }
+
+  return buckets;
+}
+
+interface JustifiedRowEntry {
+  item: ImageItem;
+  width: number;
+  height: number;
+}
+
+/**
+ * Exact Justified Row Solver using measured containerWidth.
+ * Computes exact pixel width/height per card matching each image's natural aspect ratio
+ * with 0px internal letterboxing or horizontal gaps on complete rows, while keeping
+ * the final incomplete row at natural targetRowHeight without distorting/stretching.
+ */
+function buildJustifiedRows(
+  images: ImageItem[],
+  containerWidth: number,
+  gapPx: number
+): JustifiedRowEntry[][] {
+  if (images.length === 0) return [];
+  const safeWidth = Math.max(240, Math.floor(containerWidth));
+  const targetRowHeight = safeWidth < 640 ? 190 : safeWidth < 960 ? 220 : 250;
+  const minRowH = 140;
+  const maxRowH = 420;
+
+  const rows: JustifiedRowEntry[][] = [];
+  let pending: Array<{ item: ImageItem; aspect: number }> = [];
+  let sumAspect = 0;
+
+  const finalizeCompleteRow = (rowItems: Array<{ item: ImageItem; aspect: number }>, aspectSum: number) => {
+    const k = rowItems.length;
+    if (k === 0) return;
+    const totalGap = (k - 1) * gapPx;
+    const availableW = Math.max(80, safeWidth - totalGap);
+    const rawH = availableW / Math.max(0.01, aspectSum);
+
+    if (k === 1) {
+      const w = safeWidth;
+      const h = Math.max(60, Math.min(maxRowH, Math.round(w / rowItems[0].aspect)));
+      rows.push([{ item: rowItems[0].item, width: w, height: h }]);
+      return;
+    }
+
+    const clampedH = Math.max(minRowH, Math.min(maxRowH, rawH));
+    const exactFit = Math.abs(clampedH - rawH) < 0.05;
+    const rowH = Math.round(clampedH);
+    const entries: JustifiedRowEntry[] = [];
+    let usedW = 0;
+
+    for (let i = 0; i < k; i++) {
+      const entry = rowItems[i];
+      if (i === k - 1 && exactFit) {
+        const remaining = Math.max(40, safeWidth - totalGap - usedW);
+        entries.push({ item: entry.item, width: remaining, height: rowH });
+      } else {
+        const w = Math.max(40, Math.floor(clampedH * entry.aspect));
+        usedW += w;
+        entries.push({ item: entry.item, width: w, height: rowH });
+      }
+    }
+    rows.push(entries);
+  };
+
+  for (const item of images) {
+    const aspect = getClampedAspect(item);
+    pending.push({ item, aspect });
+    sumAspect += aspect;
+
+    const totalGap = (pending.length - 1) * gapPx;
+    const projectedWidth = sumAspect * targetRowHeight + totalGap;
+
+    if (projectedWidth >= safeWidth) {
+      const rawH = (safeWidth - totalGap) / sumAspect;
+      // If adding this item crushes the row below minRowH, finalize previous items first
+      if (rawH < minRowH && pending.length > 1) {
+        const overflow = pending.pop()!;
+        const prevSum = sumAspect - overflow.aspect;
+        finalizeCompleteRow(pending, prevSum);
+        pending = [overflow];
+        sumAspect = overflow.aspect;
+        // If the single overflow item itself spans the full width, emit it immediately
+        if (overflow.aspect * targetRowHeight >= safeWidth) {
+          finalizeCompleteRow(pending, sumAspect);
+          pending = [];
+          sumAspect = 0;
+        }
+      } else {
+        finalizeCompleteRow(pending, sumAspect);
+        pending = [];
+        sumAspect = 0;
+      }
+    }
+  }
+
+  // Final incomplete row: preserve exact aspect ratios at targetRowHeight (never stretch!)
+  if (pending.length > 0) {
+    const totalGap = (pending.length - 1) * gapPx;
+    const naturalTotalW = sumAspect * targetRowHeight + totalGap;
+    if (naturalTotalW > safeWidth) {
+      finalizeCompleteRow(pending, sumAspect);
+    } else {
+      const rowH = Math.round(targetRowHeight);
+      rows.push(
+        pending.map((entry) => ({
+          item: entry.item,
+          width: Math.max(40, Math.round(targetRowHeight * entry.aspect)),
+          height: rowH,
+        }))
+      );
+    }
+  }
+
+  return rows;
+}
 
 interface ImageCardProps {
   item: ImageItem;
   isSelected: boolean;
   isReference: boolean;
+  isDraggingSelf: boolean;
+  isInternalDragActive: () => boolean;
   showChecker: boolean;
-  layoutMode: 'masonry' | 'uniform' | 'justified';
+  layoutMode: LayoutMode;
+  justifiedSize?: { width: number; height: number };
   onDragStartCard: (id: string) => void;
-  onDropOnCard: (targetId: string) => void;
+  onDragEndCard: () => void;
+  onDropOnCard: (targetId: string, sourceId: string | null) => void;
 }
 
 const ImageCard: React.FC<ImageCardProps> = ({
   item,
   isSelected,
   isReference,
+  isDraggingSelf,
+  isInternalDragActive,
   showChecker,
   layoutMode,
+  justifiedSize,
   onDragStartCard,
+  onDragEndCard,
   onDropOnCard,
 }) => {
+  const { t } = useI18n();
   const [holdOriginal, setHoldOriginal] = useState(false);
   const [dragOver, setDragOver] = useState(false);
 
@@ -48,33 +204,53 @@ const ImageCard: React.FC<ImageCardProps> = ({
   const removeImage = useProjectStore((s) => s.removeImage);
   const exportSingleImageById = useProjectStore((s) => s.exportSingleImageById);
 
-  const aspect = item.naturalWidth / Math.max(1, item.naturalHeight);
+  const isCardDragEvent = (e: React.DragEvent) =>
+    isInternalDragActive() || e.dataTransfer.types.includes(CARD_DRAG_MIME);
+
+  const cardStyle: React.CSSProperties =
+    layoutMode === 'justified' && justifiedSize
+      ? {
+          width: `${justifiedSize.width}px`,
+          height: `${justifiedSize.height}px`,
+        }
+      : {
+          aspectRatio: `${item.naturalWidth} / ${item.naturalHeight}`,
+        };
 
   return (
-    <motion.div
-      layout="position"
-      transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+    <div
       tabIndex={0}
       role="group"
-      aria-label={`${item.name}${isReference ? '（参考图）' : ''}${isSelected ? '（已选中）' : ''}`}
+      aria-label={`${item.name}${isReference ? t.stage.cardRefAria : ''}${isSelected ? t.stage.cardSelectedAria : ''}`}
       draggable
       onDragStart={(e) => {
-        const ev = e as unknown as React.DragEvent;
-        if (ev.dataTransfer) {
-          ev.dataTransfer.effectAllowed = 'move';
-          ev.dataTransfer.setData('text/plain', item.id);
-        }
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData(CARD_DRAG_MIME, item.id);
         onDragStartCard(item.id);
       }}
-      onDragOver={(e) => {
-        e.preventDefault();
-        setDragOver(true);
-      }}
-      onDragLeave={() => setDragOver(false)}
-      onDrop={(e) => {
-        e.preventDefault();
+      onDragEnd={() => {
         setDragOver(false);
-        onDropOnCard(item.id);
+        onDragEndCard();
+      }}
+      onDragOver={(e) => {
+        if (!isCardDragEvent(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = 'move';
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!isCardDragEvent(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setDragOver(false);
+        const sourceId = e.dataTransfer.getData(CARD_DRAG_MIME) || null;
+        onDropOnCard(item.id, sourceId);
       }}
       onClick={() => selectImage(item.id)}
       onDoubleClick={() => setFocusedImage(item.id)}
@@ -85,28 +261,18 @@ const ImageCard: React.FC<ImageCardProps> = ({
           setFocusedImage(item.id);
         }
       }}
-      className={`group relative rounded-lg overflow-hidden cursor-pointer transition-shadow ${
-        layoutMode === 'masonry' ? 'break-inside-avoid' : ''
-      } ${!item.includedInMatch ? 'opacity-50' : ''} ${
+      className={`group relative rounded-lg overflow-hidden cursor-grab active:cursor-grabbing transition-[box-shadow,opacity] duration-150 ${
+        layoutMode === 'justified' ? 'shrink-0' : 'w-full'
+      } ${isDraggingSelf ? 'opacity-40 scale-[0.99]' : !item.includedInMatch ? 'opacity-50' : ''} ${
         dragOver
-          ? 'ring-2 ring-white shadow-2xl'
+          ? 'ring-2 ring-white shadow-[0_0_0_4px_rgba(255,255,255,0.22)]'
           : isReference
             ? 'ring-2 ring-[#e5a93c] shadow-[0_0_0_1px_rgba(229,169,60,0.4)]'
             : isSelected
               ? 'ring-2 ring-white/85 shadow-xl'
               : 'ring-1 ring-white/[0.08] hover:ring-white/25'
       }`}
-      style={
-        layoutMode === 'justified'
-          ? {
-              flexGrow: aspect * 100,
-              flexBasis: `${Math.max(180, Math.round(aspect * 240))}px`,
-              height: '260px',
-            }
-          : layoutMode === 'uniform'
-            ? { aspectRatio: '4 / 3' }
-            : { aspectRatio: `${item.naturalWidth} / ${item.naturalHeight}` }
-      }
+      style={cardStyle}
     >
       <div
         className={`w-full h-full ${
@@ -127,27 +293,27 @@ const ImageCard: React.FC<ImageCardProps> = ({
         {isReference && (
           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-bold tracking-wider shadow">
             <Star className="w-2.5 h-2.5 fill-current" />
-            REF
+            {t.common.refBadge}
           </span>
         )}
         {item.hasAlpha && (
           <span className="px-1.5 py-0.5 rounded bg-black/70 backdrop-blur-sm border border-white/15 text-[9px] font-mono text-[#e5e5e5]">
-            透明底
+            {t.common.alphaTag}
           </span>
         )}
         {holdOriginal && (
           <span className="px-1.5 py-0.5 rounded bg-[#e5a93c] text-[#111] text-[10px] font-semibold">
-            原图
+            {t.common.original}
           </span>
         )}
         {!item.includedInMatch && (
           <span className="px-1.5 py-0.5 rounded bg-black/80 text-[#cccccc] text-[10px]">
-            已排除
+            {t.common.excluded}
           </span>
         )}
       </div>
 
-      {/* Accessible Action Bar — visible on hover, keyboard focus-within, OR selected; placed cleanly above bottom bar to never collide with top-left REF badge */}
+      {/* Accessible Action Bar — visible on hover, keyboard focus-within, OR selected */}
       <div
         className={`absolute bottom-8 left-2 right-2 flex items-center justify-end gap-1 flex-wrap transition-opacity duration-150 ${
           isSelected
@@ -159,10 +325,10 @@ const ImageCard: React.FC<ImageCardProps> = ({
       >
         <button
           type="button"
-          aria-label={`将 ${item.name} 设为参考图`}
+          aria-label={`${t.stage.setAsRef}: ${item.name}`}
           aria-pressed={isReference}
           onClick={() => setReferenceImage(item.id)}
-          title="设为全局参考图"
+          title={t.stage.setAsRef}
           className={`p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md backdrop-blur-md border transition-colors ${
             isReference
               ? 'bg-[#e5a93c] text-[#111] border-[#e5a93c]'
@@ -174,11 +340,11 @@ const ImageCard: React.FC<ImageCardProps> = ({
 
         <button
           type="button"
-          aria-label={`按住查看 ${item.name} 原图`}
+          aria-label={`${t.stage.holdCardOriginal}: ${item.name}`}
           onPointerDown={() => setHoldOriginal(true)}
           onPointerUp={() => setHoldOriginal(false)}
           onPointerLeave={() => setHoldOriginal(false)}
-          title="按住查看此图原图"
+          title={t.stage.holdCardOriginal}
           className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-black/90 hover:text-white transition-colors"
         >
           <Eye className="w-3.5 h-3.5" />
@@ -186,9 +352,9 @@ const ImageCard: React.FC<ImageCardProps> = ({
 
         <button
           type="button"
-          aria-label={`聚焦卷帘对比 ${item.name}`}
+          aria-label={`${t.stage.focusCompare}: ${item.name}`}
           onClick={() => setFocusedImage(item.id)}
-          title="聚焦卷帘对比（或双击）"
+          title={t.stage.focusCompare}
           className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-black/90 hover:text-white transition-colors"
         >
           <Maximize2 className="w-3.5 h-3.5" />
@@ -196,9 +362,9 @@ const ImageCard: React.FC<ImageCardProps> = ({
 
         <button
           type="button"
-          aria-label={`单张导出 ${item.name} 原图`}
+          aria-label={`${t.stage.exportSingle}: ${item.name}`}
           onClick={() => void exportSingleImageById(item.id)}
-          title="导出此图原分辨率"
+          title={t.stage.exportSingle}
           className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-black/90 hover:text-white transition-colors"
         >
           <Download className="w-3.5 h-3.5" />
@@ -206,10 +372,10 @@ const ImageCard: React.FC<ImageCardProps> = ({
 
         <button
           type="button"
-          aria-label={item.includedInMatch ? `排除 ${item.name} 不参与匹配与导出` : `重新纳入 ${item.name}`}
+          aria-label={`${item.includedInMatch ? t.stage.excludeMatch : t.stage.includeMatch}: ${item.name}`}
           aria-pressed={item.includedInMatch}
           onClick={() => toggleImageIncluded(item.id)}
-          title={item.includedInMatch ? '点击排除匹配与批量导出' : '重新纳入匹配与导出'}
+          title={item.includedInMatch ? t.stage.excludeMatch : t.stage.includeMatch}
           className={`p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md backdrop-blur-md border transition-colors ${
             item.includedInMatch
               ? 'bg-black/72 text-[#e5e5e5] border-white/15 hover:bg-black/90'
@@ -221,9 +387,9 @@ const ImageCard: React.FC<ImageCardProps> = ({
 
         <button
           type="button"
-          aria-label={`移除 ${item.name}`}
+          aria-label={`${t.stage.removeImage}: ${item.name}`}
           onClick={() => removeImage(item.id)}
-          title="移除图片"
+          title={t.stage.removeImage}
           className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-red-500/85 hover:border-red-400 hover:text-white transition-colors"
         >
           <Trash2 className="w-3.5 h-3.5" />
@@ -244,14 +410,19 @@ const ImageCard: React.FC<ImageCardProps> = ({
           {item.naturalWidth}×{item.naturalHeight}
         </span>
       </div>
-    </motion.div>
+    </div>
   );
 };
 
 export const PosterStage: React.FC = () => {
+  const { t } = useI18n();
   const [isFileDragging, setIsFileDragging] = useState(false);
+  const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
+  const [gridContainerWidth, setGridContainerWidth] = useState(960);
+
   const draggingCardIdRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const gridInnerRef = useRef<HTMLDivElement>(null);
 
   const images = useProjectStore((s) => s.images);
   const selectedImageId = useProjectStore((s) => s.selectedImageId);
@@ -261,17 +432,92 @@ export const PosterStage: React.FC = () => {
   const loadingFiles = useProjectStore((s) => s.loadingFiles);
 
   const importFiles = useProjectStore((s) => s.importFiles);
+  const importViaNativePicker = useProjectStore((s) => s.importViaNativePicker);
   const loadDemoPack = useProjectStore((s) => s.loadDemoPack);
   const reorderImages = useProjectStore((s) => s.reorderImages);
   const updateCanvasSettings = useProjectStore((s) => s.updateCanvasSettings);
   const setLayoutMode = useProjectStore((s) => s.setLayoutMode);
 
+  // Track exact inner grid width via ResizeObserver for the Justified Row Solver
+  useEffect(() => {
+    const el = gridInnerRef.current;
+    if (!el) return;
+
+    const updateWidth = (w: number) => {
+      const rounded = Math.floor(w);
+      if (rounded > 0) {
+        setGridContainerWidth((prev) => (prev === rounded ? prev : rounded));
+      }
+    };
+
+    updateWidth(el.clientWidth);
+
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [images.length > 0]);
+
+  const masonryColumns = useMemo(
+    () =>
+      canvasSettings.layoutMode === 'masonry'
+        ? buildMasonryColumns(images, canvasSettings.gridColumns)
+        : [],
+    [images, canvasSettings.layoutMode, canvasSettings.gridColumns]
+  );
+
+  const justifiedRows = useMemo(
+    () =>
+      canvasSettings.layoutMode === 'justified'
+        ? buildJustifiedRows(images, gridContainerWidth, canvasSettings.gapPx)
+        : [],
+    [images, canvasSettings.layoutMode, gridContainerWidth, canvasSettings.gapPx]
+  );
+
+  const isExternalFileDrag = (e: React.DragEvent) => {
+    if (draggingCardIdRef.current !== null) return false;
+    if (e.dataTransfer.types.includes(CARD_DRAG_MIME)) return false;
+    return e.dataTransfer.types.includes('Files');
+  };
+
   const handleDropFiles = (e: React.DragEvent) => {
-    e.preventDefault();
     setIsFileDragging(false);
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       void importFiles(e.dataTransfer.files);
     }
+  };
+
+  const handleEmptyImportClick = async () => {
+    const handled = await importViaNativePicker();
+    if (!handled) {
+      fileInputRef.current?.click();
+    }
+  };
+
+  const handleDragStartCard = (id: string) => {
+    draggingCardIdRef.current = id;
+    setDraggingCardId(id);
+    setIsFileDragging(false);
+  };
+
+  const handleDragEndCard = () => {
+    draggingCardIdRef.current = null;
+    setDraggingCardId(null);
+  };
+
+  const handleDropOnCard = (targetId: string, sourceId: string | null) => {
+    const fromId = sourceId || draggingCardIdRef.current;
+    if (fromId && fromId !== targetId) {
+      reorderImages(fromId, targetId);
+    }
+    draggingCardIdRef.current = null;
+    setDraggingCardId(null);
   };
 
   return (
@@ -280,13 +526,15 @@ export const PosterStage: React.FC = () => {
       className="relative flex-1 h-full overflow-hidden flex flex-col transition-colors duration-150"
       style={{ backgroundColor: canvasSettings.bgColor }}
       onDragOver={(e) => {
-        if (e.dataTransfer.types.includes('Files')) {
+        if (isExternalFileDrag(e)) {
           e.preventDefault();
-          setIsFileDragging(true);
+          if (!isFileDragging) setIsFileDragging(true);
         }
       }}
       onDragLeave={(e) => {
-        if (e.currentTarget === e.target) setIsFileDragging(false);
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+          setIsFileDragging(false);
+        }
       }}
       onDrop={handleDropFiles}
     >
@@ -302,7 +550,7 @@ export const PosterStage: React.FC = () => {
         }}
       />
 
-      {/* Full-stage Dropzone Overlay */}
+      {/* Full-stage Dropzone Overlay (external OS files only) */}
       <AnimatePresence>
         {isFileDragging && (
           <motion.div
@@ -312,10 +560,8 @@ export const PosterStage: React.FC = () => {
             className="absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-white/60 bg-black/75 backdrop-blur-md flex flex-col items-center justify-center gap-3 pointer-events-none"
           >
             <Upload className="w-10 h-10 text-white" />
-            <p className="text-[15px] font-semibold text-white">松开即可无损导入多张海报素材</p>
-            <p className="text-[12px] text-[#bdbdbd]">
-              纯本地解码 · 保持原始分辨率与透明 PNG 透明通道
-            </p>
+            <p className="text-[15px] font-semibold text-white">{t.stage.dropTitle}</p>
+            <p className="text-[12px] text-[#bdbdbd]">{t.stage.dropSub}</p>
           </motion.div>
         )}
       </AnimatePresence>
@@ -334,20 +580,15 @@ export const PosterStage: React.FC = () => {
             </div>
 
             <h1 className="text-[19px] font-semibold tracking-tight text-[#f4f4f4]">
-              多图海报无损色彩统一工作台
+              {t.stage.emptyTitle}
             </h1>
             <p className="text-[12px] text-[#a8a8a8] mt-2 leading-relaxed max-w-[430px] mx-auto">
-              通过纯数学 3D 色彩映射对齐多张不同光源照片的明暗反差、环境色偏与主色系。不做 AI 重绘，100% 保留高频文字清晰度与透明 PNG 抠图边缘。
+              {t.stage.emptyDesc}
             </p>
 
             {/* Pipeline micro-diagram in designer language */}
             <div className="mt-5 grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] text-[#a3a3a3]">
-              {[
-                '01 曝光与白平衡',
-                '02 影调 / 色板对齐',
-                '03 全局风格定调',
-                '04 无损原图导出',
-              ].map((step) => (
+              {t.stage.pipelineSteps.map((step) => (
                 <div
                   key={step}
                   className="py-1.5 px-2 rounded-md bg-[#1a1a1a] border border-white/[0.06]"
@@ -361,11 +602,11 @@ export const PosterStage: React.FC = () => {
               <button
                 type="button"
                 disabled={loadingFiles}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={() => void handleEmptyImportClick()}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#f0f0f0] hover:bg-white text-[#111] text-[12px] font-semibold transition-colors"
               >
                 <Upload className="w-4 h-4" />
-                选择或拖入多张图片
+                {t.stage.pickOrDrop}
               </button>
 
               <button
@@ -375,102 +616,107 @@ export const PosterStage: React.FC = () => {
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#202020] hover:bg-[#2a2a2a] border border-white/[0.1] text-[#e8e8e8] text-[12px] font-medium transition-colors"
               >
                 <Sparkles className="w-4 h-4 text-[#e5a93c]" />
-                {loadingFiles ? '正在生成测试素材…' : '载入 6 张多场景测试集'}
+                {loadingFiles ? t.stage.loadingDemo : t.stage.loadDemo}
               </button>
             </div>
 
-            <p className="mt-4 text-[11px] text-[#969696]">
-              纯本地离线处理 · 支持 PNG / JPG / WebP · 快捷键：Space 对比原图 · 1/2 切模式 · 双击聚焦卷帘
-            </p>
+            <p className="mt-4 text-[11px] text-[#969696]">{t.stage.emptyFooter}</p>
           </motion.div>
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-6 pb-24">
-          {canvasSettings.layoutMode === 'masonry' ? (
-            <div
-              style={{
-                columnCount: canvasSettings.gridColumns,
-                columnGap: `${canvasSettings.gapPx}px`,
-              }}
-            >
-              {images.map((item) => (
-                <div key={item.id} style={{ marginBottom: `${canvasSettings.gapPx}px` }}>
+          <div ref={gridInnerRef} className="w-full">
+            {canvasSettings.layoutMode === 'masonry' ? (
+              <div
+                className="grid items-start"
+                style={{
+                  gridTemplateColumns: `repeat(${canvasSettings.gridColumns}, minmax(0, 1fr))`,
+                  gap: `${canvasSettings.gapPx}px`,
+                }}
+              >
+                {masonryColumns.map((colItems, colIdx) => (
+                  <div
+                    key={colIdx}
+                    className="flex flex-col min-w-0"
+                    style={{ gap: `${canvasSettings.gapPx}px` }}
+                  >
+                    {colItems.map((item) => (
+                      <ImageCard
+                        key={item.id}
+                        item={item}
+                        isSelected={selectedImageId === item.id}
+                        isReference={
+                          referenceMode === 'single-image' && referenceImageId === item.id
+                        }
+                        isDraggingSelf={draggingCardId === item.id}
+                        isInternalDragActive={() => draggingCardIdRef.current !== null}
+                        showChecker={canvasSettings.showAlphaChecker}
+                        layoutMode="masonry"
+                        onDragStartCard={handleDragStartCard}
+                        onDragEndCard={handleDragEndCard}
+                        onDropOnCard={handleDropOnCard}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : canvasSettings.layoutMode === 'uniform' ? (
+              <div
+                className="grid items-start"
+                style={{
+                  gridTemplateColumns: `repeat(${canvasSettings.gridColumns}, minmax(0, 1fr))`,
+                  gap: `${canvasSettings.gapPx}px`,
+                }}
+              >
+                {images.map((item) => (
                   <ImageCard
+                    key={item.id}
                     item={item}
                     isSelected={selectedImageId === item.id}
                     isReference={
                       referenceMode === 'single-image' && referenceImageId === item.id
                     }
+                    isDraggingSelf={draggingCardId === item.id}
+                    isInternalDragActive={() => draggingCardIdRef.current !== null}
                     showChecker={canvasSettings.showAlphaChecker}
-                    layoutMode="masonry"
-                    onDragStartCard={(id) => {
-                      draggingCardIdRef.current = id;
-                    }}
-                    onDropOnCard={(targetId) => {
-                      if (draggingCardIdRef.current) {
-                        reorderImages(draggingCardIdRef.current, targetId);
-                        draggingCardIdRef.current = null;
-                      }
-                    }}
+                    layoutMode="uniform"
+                    onDragStartCard={handleDragStartCard}
+                    onDragEndCard={handleDragEndCard}
+                    onDropOnCard={handleDropOnCard}
                   />
-                </div>
-              ))}
-            </div>
-          ) : canvasSettings.layoutMode === 'uniform' ? (
-            <div
-              className="grid"
-              style={{
-                gridTemplateColumns: `repeat(${canvasSettings.gridColumns}, minmax(0, 1fr))`,
-                gap: `${canvasSettings.gapPx}px`,
-              }}
-            >
-              {images.map((item) => (
-                <ImageCard
-                  key={item.id}
-                  item={item}
-                  isSelected={selectedImageId === item.id}
-                  isReference={
-                    referenceMode === 'single-image' && referenceImageId === item.id
-                  }
-                  showChecker={canvasSettings.showAlphaChecker}
-                  layoutMode="uniform"
-                  onDragStartCard={(id) => {
-                    draggingCardIdRef.current = id;
-                  }}
-                  onDropOnCard={(targetId) => {
-                    if (draggingCardIdRef.current) {
-                      reorderImages(draggingCardIdRef.current, targetId);
-                      draggingCardIdRef.current = null;
-                    }
-                  }}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="flex flex-wrap" style={{ gap: `${canvasSettings.gapPx}px` }}>
-              {images.map((item) => (
-                <ImageCard
-                  key={item.id}
-                  item={item}
-                  isSelected={selectedImageId === item.id}
-                  isReference={
-                    referenceMode === 'single-image' && referenceImageId === item.id
-                  }
-                  showChecker={canvasSettings.showAlphaChecker}
-                  layoutMode="justified"
-                  onDragStartCard={(id) => {
-                    draggingCardIdRef.current = id;
-                  }}
-                  onDropOnCard={(targetId) => {
-                    if (draggingCardIdRef.current) {
-                      reorderImages(draggingCardIdRef.current, targetId);
-                      draggingCardIdRef.current = null;
-                    }
-                  }}
-                />
-              ))}
-            </div>
-          )}
+                ))}
+              </div>
+            ) : (
+              <div className="flex flex-col" style={{ gap: `${canvasSettings.gapPx}px` }}>
+                {justifiedRows.map((row, rowIdx) => (
+                  <div
+                    key={rowIdx}
+                    className="flex items-start"
+                    style={{ gap: `${canvasSettings.gapPx}px` }}
+                  >
+                    {row.map(({ item, width, height }) => (
+                      <ImageCard
+                        key={item.id}
+                        item={item}
+                        isSelected={selectedImageId === item.id}
+                        isReference={
+                          referenceMode === 'single-image' && referenceImageId === item.id
+                        }
+                        isDraggingSelf={draggingCardId === item.id}
+                        isInternalDragActive={() => draggingCardIdRef.current !== null}
+                        showChecker={canvasSettings.showAlphaChecker}
+                        layoutMode="justified"
+                        justifiedSize={{ width, height }}
+                        onDragStartCard={handleDragStartCard}
+                        onDragEndCard={handleDragEndCard}
+                        onDropOnCard={handleDropOnCard}
+                      />
+                    ))}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -481,9 +727,9 @@ export const PosterStage: React.FC = () => {
             <div className="flex items-center gap-0.5 pr-2 border-r border-white/[0.1] shrink-0">
               {(
                 [
-                  { id: 'masonry', icon: Columns3, title: '原比例瀑布流' },
-                  { id: 'uniform', icon: LayoutGrid, title: '等宽对齐网格' },
-                  { id: 'justified', icon: AlignJustify, title: '等高自适应行' },
+                  { id: 'masonry', icon: Columns3, title: t.stage.layoutMasonry },
+                  { id: 'uniform', icon: LayoutGrid, title: t.stage.layoutUniform },
+                  { id: 'justified', icon: AlignJustify, title: t.stage.layoutJustified },
                 ] as const
               ).map(({ id, icon: Icon, title }) => (
                 <button
@@ -507,7 +753,7 @@ export const PosterStage: React.FC = () => {
             {canvasSettings.layoutMode !== 'justified' && (
               <div className="flex items-center gap-1.5 pr-2 border-r border-white/[0.1] shrink-0">
                 <label htmlFor="dock-grid-cols" className="text-[10px] text-[#b0b0b0]">
-                  列数
+                  {t.stage.columns}
                 </label>
                 <input
                   id="dock-grid-cols"
@@ -529,7 +775,7 @@ export const PosterStage: React.FC = () => {
 
             <div className="flex items-center gap-1.5 pr-2 border-r border-white/[0.1] shrink-0">
               <label htmlFor="dock-grid-gap" className="text-[10px] text-[#b0b0b0]">
-                间距
+                {t.stage.gap}
               </label>
               <input
                 id="dock-grid-gap"
@@ -555,9 +801,7 @@ export const PosterStage: React.FC = () => {
                 updateCanvasSettings({ showAlphaChecker: !canvasSettings.showAlphaChecker })
               }
               title={
-                canvasSettings.showAlphaChecker
-                  ? '透明底显示棋盘格（点击切换为直接透出海报底色）'
-                  : '透明底直接透出海报底色（点击开启棋盘格检查）'
+                canvasSettings.showAlphaChecker ? t.stage.checkerOnTitle : t.stage.checkerOffTitle
               }
               className={`inline-flex items-center gap-1 px-2 py-1 min-h-[26px] rounded-md text-[10px] whitespace-nowrap transition-colors ${
                 canvasSettings.showAlphaChecker
@@ -566,11 +810,13 @@ export const PosterStage: React.FC = () => {
               }`}
             >
               <Grid2x2Check className="w-3 h-3" />
-              <span>{canvasSettings.showAlphaChecker ? '棋盘格' : '透海报底'}</span>
+              <span>
+                {canvasSettings.showAlphaChecker ? t.stage.checkerOn : t.stage.checkerOff}
+              </span>
             </button>
 
             <span className="hidden sm:inline text-[10px] font-mono text-[#a3a3a3] pl-1 whitespace-nowrap">
-              {images.length} 张 · 拖拽可换位
+              {t.stage.cardCountHint(images.length)}
             </span>
           </div>
         </div>

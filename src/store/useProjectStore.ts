@@ -15,6 +15,7 @@ import {
   loadImageFile,
 } from '@/engine';
 import { getHostBridge } from '@/bridge/hostBridge';
+import { getTranslations } from '@/i18n/useI18n';
 import {
   createDefaultGlobalGrade,
   createDefaultPaletteConfig,
@@ -35,6 +36,7 @@ import type {
   CanvasSettings,
   ExportOptions,
   ExportProgress,
+  ExternalReferenceItem,
   ImageItem,
   LayoutMode,
   ProjectPreset,
@@ -70,6 +72,7 @@ interface ProjectStore {
   focusedImageId: string | null;
   referenceMode: ReferenceMode;
   referenceImageId: string | null;
+  externalReference: ExternalReferenceItem | null;
   matchMode: MatchMode;
   tonalParams: TonalMatchParams;
   paletteConfig: PaletteConfig;
@@ -98,11 +101,17 @@ interface ProjectStore {
   getEffectiveMappingsForImage: (id: string) => SwatchMapping[];
 
   // Actions
-  importFiles: (files: FileList | File[]) => Promise<void>;
+  importFiles: (files: FileList | File[], sourcePaths?: Array<string | undefined>) => Promise<void>;
+  importLocalPaths: (paths: string[]) => Promise<void>;
+  importViaNativePicker: () => Promise<boolean>;
   loadDemoPack: () => Promise<void>;
   removeImage: (id: string) => void;
   clearAllImages: () => void;
   reorderImages: (sourceId: string, targetId: string) => void;
+
+  // External style reference (off-grid, never exported)
+  setExternalReferenceFromFile: (file: File) => Promise<void>;
+  clearExternalReference: () => void;
 
   selectImage: (id: string | null) => void;
   setFocusedImage: (id: string | null) => void;
@@ -202,18 +211,27 @@ function getConsensusFromState(state: Pick<ProjectStore, 'images'>): TonalStats 
 }
 
 function getRefTonalFromState(
-  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId'>
+  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId' | 'externalReference'>
 ): TonalStats | null {
   if (state.referenceMode === 'consensus') {
     return getConsensusFromState(state);
+  }
+  if (state.referenceMode === 'external') {
+    return state.externalReference?.analysis.tonal ?? null;
   }
   const ref = state.images.find((i) => i.id === state.referenceImageId);
   return ref?.analysis?.tonal ?? null;
 }
 
 function getRefPaletteFromState(
-  state: Pick<ProjectStore, 'images' | 'referenceImageId'>
+  state: Pick<ProjectStore, 'images' | 'referenceMode' | 'referenceImageId' | 'externalReference'>
 ): SwatchCluster[] {
+  if (state.referenceMode === 'consensus') {
+    return [];
+  }
+  if (state.referenceMode === 'external') {
+    return state.externalReference?.analysis.palette ?? [];
+  }
   const ref = state.images.find((i) => i.id === state.referenceImageId);
   return ref?.analysis?.palette ?? [];
 }
@@ -236,6 +254,7 @@ function buildBakeContext(
     | 'images'
     | 'referenceMode'
     | 'referenceImageId'
+    | 'externalReference'
     | 'matchMode'
     | 'tonalParams'
     | 'paletteConfig'
@@ -261,7 +280,7 @@ function buildBakeContext(
     stage1: item.stage1,
     stage1AutoStats: item.analysis?.stage1Auto ?? null,
     matchMode: effectiveMode,
-    isReference: isReference || !item.includedInMatch,
+    isReference: isReference || !item.includedInMatch || targetTonal === null,
     referenceMode: state.referenceMode,
     sourceTonal: item.analysis?.tonal ?? null,
     targetTonal,
@@ -348,6 +367,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   focusedImageId: null,
   referenceMode: 'single-image',
   referenceImageId: null,
+  externalReference: null,
   matchMode: 'tonal',
   tonalParams: createDefaultTonalParams(),
   paletteConfig: createDefaultPaletteConfig(),
@@ -399,7 +419,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({ toast: { id, message, tone } });
     toastTimer = setTimeout(() => {
       set((s) => (s.toast?.id === id ? { toast: null } : {}));
-    }, 3200);
+    }, 3400);
   },
 
   commitHistory: () => {
@@ -444,7 +464,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
     ensureGlobalLutSynced(prev.globalGrade);
     rebakeAllImageLutsImmediate(get, set);
-    get().showToast('已撤销上一步操作', 'info');
+    get().showToast(getTranslations().toasts.undone, 'info');
   },
 
   redo: () => {
@@ -481,17 +501,22 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
     ensureGlobalLutSynced(next.globalGrade);
     rebakeAllImageLutsImmediate(get, set);
-    get().showToast('已重做操作', 'info');
+    get().showToast(getTranslations().toasts.redone, 'info');
   },
 
-  importFiles: async (fileList) => {
+  importFiles: async (fileList, sourcePaths) => {
+    const t = getTranslations().toasts;
     const allFiles = Array.from(fileList);
-    const files = allFiles.filter(
-      (f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|bmp)$/i.test(f.name)
-    );
-    const skippedUnsupported = allFiles.length - files.length;
-    if (files.length === 0) {
-      get().showToast('未检测到有效图片文件（支持 PNG / JPG / WebP）', 'error');
+    const entries: Array<{ file: File; sourcePath?: string }> = [];
+    for (let i = 0; i < allFiles.length; i++) {
+      const f = allFiles[i];
+      if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|avif|bmp)$/i.test(f.name)) {
+        entries.push({ file: f, sourcePath: sourcePaths?.[i] });
+      }
+    }
+    const skippedUnsupported = allFiles.length - entries.length;
+    if (entries.length === 0) {
+      get().showToast(t.noValidImages, 'error');
       return;
     }
 
@@ -502,7 +527,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const failedNames: string[] = [];
 
     try {
-      for (const file of files) {
+      for (const { file, sourcePath } of entries) {
         try {
           const loaded = await loadImageFile(file, 1024);
           const id = uid();
@@ -513,6 +538,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
             id,
             name: file.name,
             file,
+            sourcePath,
             naturalWidth: loaded.naturalWidth,
             naturalHeight: loaded.naturalHeight,
             hasAlpha: loaded.hasAlpha,
@@ -534,14 +560,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       }
 
       if (newItems.length === 0) {
-        get().showToast('图片解码失败，请检查文件是否损坏', 'error');
+        get().showToast(t.decodeFailed, 'error');
         return;
       }
 
       set((s) => {
         const merged = [...s.images, ...newItems];
         const nextRefId = s.referenceImageId ?? newItems[0].id;
-        // On fresh multi-image import, select the first non-REF target image so Stage 2 controls are immediately interactive
         const nextSelected =
           s.selectedImageId ?? (newItems.length > 1 ? newItems[1].id : newItems[0].id);
         return {
@@ -555,16 +580,57 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       rebakeAllImageLutsImmediate(get, set);
       const totalFailed = failedNames.length + skippedUnsupported;
       if (totalFailed > 0) {
-        get().showToast(
-          `已导入 ${newItems.length} 张素材，${totalFailed} 个文件跳过或解码失败`,
-          'info'
-        );
+        get().showToast(t.importedPartial(newItems.length, totalFailed), 'info');
       } else {
-        get().showToast(`已导入 ${newItems.length} 张素材`, 'success');
+        get().showToast(t.importedOk(newItems.length), 'success');
       }
     } finally {
       set({ loadingFiles: false });
     }
+  },
+
+  importLocalPaths: async (paths) => {
+    const validPaths = paths.filter((p) => /\.(png|jpe?g|webp|avif|bmp)$/i.test(p));
+    if (validPaths.length === 0) return;
+
+    const bridge = getHostBridge();
+    set({ loadingFiles: true });
+    const files: File[] = [];
+    const resolvedPaths: string[] = [];
+    try {
+      for (const p of validPaths) {
+        try {
+          const local = await bridge.readLocalFile(p);
+          const file = new File([local.bytes as unknown as BlobPart], local.name, {
+            type: local.mime,
+          });
+          files.push(file);
+          resolvedPaths.push(local.path);
+        } catch (err) {
+          console.error(`Failed to read local file ${p}:`, err);
+        }
+      }
+      if (files.length > 0) {
+        await get().importFiles(files, resolvedPaths);
+      } else {
+        get().showToast(getTranslations().toasts.decodeFailed, 'error');
+      }
+    } finally {
+      set({ loadingFiles: false });
+    }
+  },
+
+  importViaNativePicker: async () => {
+    const bridge = getHostBridge();
+    if (!bridge.capabilities.supportsNativeFilePicker) {
+      return false;
+    }
+    const paths = await bridge.pickImportFilePaths();
+    if (paths === null) return false;
+    if (paths.length > 0) {
+      await get().importLocalPaths(paths);
+    }
+    return true;
   },
 
   loadDemoPack: async () => {
@@ -572,10 +638,72 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     try {
       const files = await createDemoPosterPack();
       await get().importFiles(files);
-      get().showToast('已载入 6 张多场景海报测试图（含透明 PNG 抠图）', 'success');
+      get().showToast(getTranslations().toasts.demoLoaded, 'success');
     } finally {
       set({ loadingFiles: false });
     }
+  },
+
+  setExternalReferenceFromFile: async (file) => {
+    const t = getTranslations().toasts;
+    set({ loadingFiles: true });
+    try {
+      const loaded = await loadImageFile(file, 1024);
+      const kCount = get().paletteConfig.kCount;
+      const analysis = analyzeImageProxy(loaded.proxyPixels, createDefaultStage1(), kCount);
+      const prev = get().externalReference;
+      if (prev) {
+        try {
+          prev.proxyBitmap.close();
+        } catch {
+          // ignore
+        }
+      }
+      const extItem: ExternalReferenceItem = {
+        id: `ext_${uid()}`,
+        name: file.name,
+        naturalWidth: loaded.naturalWidth,
+        naturalHeight: loaded.naturalHeight,
+        hasAlpha: loaded.hasAlpha,
+        proxyBitmap: loaded.proxyBitmap,
+        proxyPixels: loaded.proxyPixels,
+        proxyWidth: loaded.proxyWidth,
+        proxyHeight: loaded.proxyHeight,
+        analysis,
+      };
+      get().commitHistory();
+      set((s) => ({
+        externalReference: extItem,
+        referenceMode: 'external',
+        images: s.images.map((img) => ({ ...img, paletteOverrides: null })),
+      }));
+      rebakeAllImageLutsImmediate(get, set);
+      get().showToast(t.extRefLoaded(file.name), 'success');
+    } catch (err) {
+      console.error('Failed to load external reference:', err);
+      get().showToast(t.decodeFailed, 'error');
+    } finally {
+      set({ loadingFiles: false });
+    }
+  },
+
+  clearExternalReference: () => {
+    const prev = get().externalReference;
+    if (prev) {
+      try {
+        prev.proxyBitmap.close();
+      } catch {
+        // ignore
+      }
+    }
+    get().commitHistory();
+    set((s) => ({
+      externalReference: null,
+      referenceMode: s.referenceMode === 'external' ? 'single-image' : s.referenceMode,
+      images: s.images.map((img) => ({ ...img, paletteOverrides: null })),
+    }));
+    rebakeAllImageLutsImmediate(get, set);
+    get().showToast(getTranslations().toasts.extRefCleared, 'info');
   },
 
   removeImage: (id) => {
@@ -610,7 +738,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       focusedImageId: nextFocusId,
     });
     rebakeAllImageLutsImmediate(get, set);
-    get().showToast(`已移除 ${target.name}`, 'info');
+    get().showToast(getTranslations().toasts.removed(target.name), 'info');
   },
 
   clearAllImages: () => {
@@ -638,7 +766,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       future: [],
     });
     if (count > 0) {
-      get().showToast(`已清空 ${count} 张图片`, 'info');
+      get().showToast(getTranslations().toasts.cleared(count), 'info');
     }
   },
 
@@ -656,14 +784,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   selectImage: (id) => set({ selectedImageId: id }),
-  setFocusedImage: (id) => set({ focusedImageId: id, selectedImageId: id ?? get().selectedImageId }),
+  setFocusedImage: (id) =>
+    set({ focusedImageId: id, selectedImageId: id ?? get().selectedImageId }),
 
   setReferenceImage: (id) => {
     get().commitHistory();
     set((s) => ({
       referenceMode: 'single-image',
       referenceImageId: id,
-      // Reset custom palette overrides when switching reference so Hungarian re-pairs cleanly
       images: s.images.map((img) => ({ ...img, paletteOverrides: null })),
     }));
     rebakeAllImageLutsImmediate(get, set);
@@ -674,14 +802,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (state.referenceMode === mode) return;
     get().commitHistory();
     const forcedTonal = mode === 'consensus' && state.matchMode === 'palette';
-    set({
+    set((s) => ({
       referenceMode: mode,
-      // Consensus has no single reference palette — switch cleanly to Tonal mode to prevent phantom reference mapping
-      matchMode: forcedTonal ? 'tonal' : state.matchMode,
-    });
+      matchMode: forcedTonal ? 'tonal' : s.matchMode,
+      images:
+        mode !== 'consensus'
+          ? s.images.map((img) => ({ ...img, paletteOverrides: null }))
+          : s.images,
+    }));
     rebakeAllImageLutsImmediate(get, set);
     if (forcedTonal) {
-      get().showToast('共性均值模式无单一参考色板，已自动切换为「影调三区」', 'info');
+      get().showToast(getTranslations().toasts.consensusSwitchedTonal, 'info');
     }
   },
 
@@ -692,16 +823,21 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
     get().commitHistory();
     const switchedRefMode = mode === 'palette' && state.referenceMode === 'consensus';
+    const nextRefMode: ReferenceMode = switchedRefMode
+      ? state.externalReference
+        ? 'external'
+        : 'single-image'
+      : state.referenceMode;
     const nextRefId =
       state.referenceImageId ?? (state.images.length > 0 ? state.images[0].id : null);
     set({
       matchMode: mode,
-      referenceMode: switchedRefMode ? 'single-image' : state.referenceMode,
+      referenceMode: nextRefMode,
       referenceImageId: nextRefId,
     });
     rebakeAllImageLutsImmediate(get, set);
     if (switchedRefMode) {
-      get().showToast('色板重构需要明确参考色板，已自动切换为「指定参考图」', 'info');
+      get().showToast(getTranslations().toasts.paletteSwitchedSingleRef, 'info');
     }
   },
 
@@ -727,10 +863,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       ),
     }));
 
-    // Instant 0ms rebake for crisp dragging feedback
     rebakeSingleImageLut(get(), id, set);
 
-    // Debounced 150ms re-analysis of Stage 2 stats after Stage 1 settles
     set({ reanalyzingImageId: id });
     const prevTimer = stage1Timers.get(id);
     if (prevTimer) clearTimeout(prevTimer);
@@ -750,7 +884,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           curr.paletteConfig.kCount
         );
         const affectsAll =
-          curr.referenceMode === 'consensus' || curr.referenceImageId === id;
+          curr.referenceMode === 'consensus' ||
+          (curr.referenceMode === 'single-image' && curr.referenceImageId === id);
 
         set((s) => ({
           reanalyzingImageId: s.reanalyzingImageId === id ? null : s.reanalyzingImageId,
@@ -762,7 +897,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
                 paletteOverrides: null,
               };
             }
-            if (affectsAll && curr.referenceImageId === id) {
+            if (affectsAll && curr.referenceMode === 'single-image' && curr.referenceImageId === id) {
               return { ...img, paletteOverrides: null };
             }
             return img;
@@ -802,7 +937,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       })),
     }));
     rebakeAllImageLutsImmediate(get, set);
-    get().showToast('已将单图预处理参数应用至全部图片', 'success');
+    get().showToast(getTranslations().toasts.appliedStage1All, 'success');
   },
 
   updateTonalParams: (patch) => {
@@ -822,8 +957,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set((s) => ({ paletteConfig: { ...s.paletteConfig, ...patch } }));
 
     if (nextK !== prevK) {
-      // Re-cluster palettes deterministically with new K
       set((s) => ({
+        externalReference: s.externalReference
+          ? {
+              ...s.externalReference,
+              analysis: analyzeImageProxy(
+                s.externalReference.proxyPixels,
+                createDefaultStage1(),
+                nextK
+              ),
+            }
+          : null,
         images: s.images.map((img) => ({
           ...img,
           analysis: analyzeImageProxy(img.proxyPixels, img.stage1, nextK),
@@ -843,6 +987,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({ paletteConfig: def });
     if (prevK !== def.kCount) {
       set((s) => ({
+        externalReference: s.externalReference
+          ? {
+              ...s.externalReference,
+              analysis: analyzeImageProxy(
+                s.externalReference.proxyPixels,
+                createDefaultStage1(),
+                def.kCount
+              ),
+            }
+          : null,
         images: s.images.map((img) => ({
           ...img,
           analysis: analyzeImageProxy(img.proxyPixels, img.stage1, def.kCount),
@@ -898,7 +1052,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   updateGlobalGrade: (patch) => {
     const next = { ...get().globalGrade, ...patch };
     set({ globalGrade: next });
-    // Ultra-fast <0.8ms shared global LUT upload — ZERO per-image rebaking!
     ensureGlobalLutSynced(next);
     set((s) => ({ renderTick: s.renderTick + 1 }));
   },
@@ -945,15 +1098,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       JSON.stringify(preset, null, 2),
       'application/json'
     );
-    s.showToast('已保存色彩参数预设 JSON', 'success');
+    s.showToast(getTranslations().toasts.presetSaved, 'success');
   },
 
   importPresetJson: async (file) => {
+    const t = getTranslations().toasts;
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as Partial<ProjectPreset>;
       if (parsed.version !== 1) {
-        throw new Error('不支持的预设版本');
+        throw new Error('Unsupported preset version');
       }
       get().commitHistory();
       const nextGlobal = { ...createDefaultGlobalGrade(), ...(parsed.globalGrade ?? {}) };
@@ -962,7 +1116,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       const prevK = get().paletteConfig.kCount;
 
       set((s) => ({
-        referenceMode: parsed.referenceMode ?? s.referenceMode,
+        referenceMode:
+          parsed.referenceMode === 'external' && !s.externalReference
+            ? s.referenceMode
+            : (parsed.referenceMode ?? s.referenceMode),
         matchMode: parsed.matchMode ?? s.matchMode,
         tonalParams: nextTonal,
         paletteConfig: nextPalette,
@@ -981,30 +1138,33 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       }));
       ensureGlobalLutSynced(nextGlobal);
       rebakeAllImageLutsImmediate(get, set);
-      get().showToast(`已载入预设：${file.name}`, 'success');
+      get().showToast(t.presetLoaded(file.name), 'success');
     } catch (err) {
-      get().showToast(`预设解析失败：${(err as Error).message}`, 'error');
+      get().showToast(t.presetError((err as Error).message), 'error');
     }
   },
 
   exportSelectedCubeLut: async () => {
     const state = get();
+    const t = getTranslations().toasts;
     const target =
       state.images.find((i) => i.id === state.selectedImageId) ?? state.images[0];
     if (!target) {
-      state.showToast('请先导入并选中一张图片', 'error');
+      state.showToast(t.selectImageFirst, 'error');
       return;
     }
     const ctx = buildBakeContext(state, target, false);
     const fullLut = bakeLut3D(ctx);
     const baseName = target.name.replace(/\.[^.]+$/, '');
+    const cubeName = `${baseName}_chromagrid.cube`;
     const cubeContent = serializeCubeLut(fullLut, `ChromaGrid - ${baseName}`);
-    await getHostBridge().saveText(`${baseName}_chromagrid.cube`, cubeContent);
-    state.showToast(`已导出 33 点 3D LUT：${baseName}_chromagrid.cube`, 'success');
+    await getHostBridge().saveText(cubeName, cubeContent);
+    state.showToast(t.cubeExported(cubeName), 'success');
   },
 
   exportSingleImageById: async (id) => {
     const state = get();
+    const t = getTranslations().toasts;
     if (state.exportProgress.active) return;
     const item = state.images.find((i) => i.id === id);
     if (!item) return;
@@ -1028,7 +1188,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         (p) => set({ exportProgress: p })
       );
       set((s) => ({ exportProgress: { ...s.exportProgress, active: false, phase: 'done' } }));
-      get().showToast(`已导出原图：${res.fileName} (${res.width}×${res.height})`, 'success');
+      get().showToast(t.singleExported(res.fileName, res.width, res.height), 'success');
     } catch (err) {
       set((s) => ({
         exportProgress: {
@@ -1038,16 +1198,17 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           error: (err as Error).message,
         },
       }));
-      get().showToast(`导出失败：${(err as Error).message}`, 'error');
+      get().showToast(t.exportFailed((err as Error).message), 'error');
     }
   },
 
   runBatchExport: async (options) => {
     const state = get();
+    const t = getTranslations().toasts;
     if (state.exportProgress.active) return;
     const targets = state.images.filter((i) => i.includedInMatch);
     if (targets.length === 0) {
-      state.showToast('没有勾选参与导出的图片', 'error');
+      state.showToast(t.noIncludedImages, 'error');
       return;
     }
 
@@ -1063,17 +1224,21 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       );
       set((s) => ({ exportProgress: { ...s.exportProgress, active: false } }));
       if (result.cancelled) {
-        get().showToast('已取消导出', 'info');
+        get().showToast(t.exportCancelled, 'info');
         return;
       }
       if (result.destination === 'directory') {
         get().showToast(
-          `已直写 ${result.exportedCount} 张原分辨率图到目录「${result.directoryName ?? '选定目录'}」`,
+          t.batchExportedDir(
+            result.exportedCount,
+            result.directoryName ?? 'Folder',
+            result.usedNativeEngine
+          ),
           'success'
         );
       } else {
         get().showToast(
-          `已打包导出 ${result.exportedCount} 张原图至 ${result.zipFileName ?? 'ZIP 归档'}`,
+          t.batchExportedZip(result.exportedCount, result.zipFileName ?? 'ZIP'),
           'success'
         );
       }
@@ -1086,7 +1251,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           error: (err as Error).message,
         },
       }));
-      get().showToast(`批量导出失败：${(err as Error).message}`, 'error');
+      get().showToast(t.batchExportFailed((err as Error).message), 'error');
     }
   },
 }));

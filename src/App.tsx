@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
+import { isMyGo, onFileDrop } from 'mygo-runtime';
 import { useProjectStore } from '@/store/useProjectStore';
+import { useI18n } from '@/i18n/useI18n';
 import { HeaderToolbar } from './components/HeaderToolbar';
 import { PosterStage } from './components/PosterStage';
 import { InspectorPanel } from './components/InspectorPanel';
@@ -28,6 +30,7 @@ function isInteractiveControl(target: EventTarget | null): boolean {
 }
 
 export const App: React.FC = () => {
+  const { t } = useI18n();
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -49,7 +52,35 @@ export const App: React.FC = () => {
   const runBatchExport = useProjectStore((s) => s.runBatchExport);
   const clearAllImages = useProjectStore((s) => s.clearAllImages);
   const loadDemoPack = useProjectStore((s) => s.loadDemoPack);
+  const importLocalPaths = useProjectStore((s) => s.importLocalPaths);
   const showToast = useProjectStore((s) => s.showToast);
+
+  // Listen for native OS file drops inside MyGo desktop runtime so dropped images retain real sourcePath
+  useEffect(() => {
+    if (!isMyGo()) return;
+    try {
+      const unsub = onFileDrop((payload: unknown) => {
+        const paths = Array.isArray(payload)
+          ? payload.filter((p): p is string => typeof p === 'string')
+          : typeof payload === 'object' &&
+              payload !== null &&
+              'paths' in payload &&
+              Array.isArray((payload as { paths?: unknown }).paths)
+            ? ((payload as { paths: unknown[] }).paths.filter(
+                (p): p is string => typeof p === 'string'
+              ))
+            : [];
+        if (paths.length > 0) {
+          void importLocalPaths(paths);
+        }
+      });
+      return () => {
+        if (typeof unsub === 'function') unsub();
+      };
+    } catch {
+      return;
+    }
+  }, [importLocalPaths]);
 
   const persistOnboarding = (value: 'completed' | 'declined') => {
     try {
@@ -63,14 +94,14 @@ export const App: React.FC = () => {
     persistOnboarding('declined');
     setOnboardingMode('closed');
     setPulseHelp(true);
-    showToast('随时点击右上角「?」图标（或按 Shift + ?）查看教程与重开引导', 'info');
+    showToast(t.toasts.declineHint, 'info');
     setTimeout(() => setPulseHelp(false), 5000);
   };
 
   const handleFinishTour = () => {
     persistOnboarding('completed');
     setOnboardingMode('closed');
-    showToast('引导完成！随时可通过右上角「?」查看快捷键或重播引导', 'success');
+    showToast(t.toasts.tourCompleted, 'success');
   };
 
   const handleRestartTourFromHelp = async () => {
@@ -226,9 +257,9 @@ export const App: React.FC = () => {
 
       <ConfirmDialog
         open={clearConfirmOpen}
-        title={`清空全部 ${images.length} 张图片？`}
-        description="将移除画布中的所有素材及当前调色历史记录，此操作不可撤销。如需保留调色风格，可先在右侧面板底部保存预设。"
-        confirmLabel="确认清空画布"
+        title={t.confirmClear.title(images.length)}
+        description={t.confirmClear.desc}
+        confirmLabel={t.confirmClear.confirm}
         destructive
         onCancel={() => setClearConfirmOpen(false)}
         onConfirm={() => {

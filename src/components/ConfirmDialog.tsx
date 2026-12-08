@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, X } from 'lucide-react';
+import { useI18n } from '@/i18n/useI18n';
 
 interface ConfirmDialogProps {
   open: boolean;
@@ -21,6 +22,8 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
   onCancel,
   onConfirm,
 }) => {
+  const { t } = useI18n();
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -71,9 +74,9 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               </div>
               <button
                 type="button"
-                aria-label="关闭确认对话框"
+                aria-label={t.common.close}
                 onClick={onCancel}
-                className="p-1.5 rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.06]"
+                className="p-1.5 min-w-[28px] min-h-[28px] flex items-center justify-center rounded-lg text-[#9a9a9a] hover:text-white hover:bg-white/[0.06]"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -83,14 +86,14 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
               <button
                 type="button"
                 onClick={onCancel}
-                className="px-3.5 py-1.5 rounded-lg text-[12px] text-[#bcbcbc] hover:text-white hover:bg-white/[0.06] transition-colors"
+                className="px-3.5 py-1.5 min-h-[28px] rounded-lg text-[12px] text-[#bcbcbc] hover:text-white hover:bg-white/[0.06] transition-colors"
               >
-                取消
+                {t.common.cancel}
               </button>
               <button
                 type="button"
                 onClick={onConfirm}
-                className={`px-4 py-1.5 rounded-lg text-[12px] font-semibold transition-colors ${
+                className={`px-4 py-1.5 min-h-[28px] rounded-lg text-[12px] font-semibold transition-colors ${
                   destructive
                     ? 'bg-red-500 hover:bg-red-400 text-white'
                     : 'bg-[#f0f0f0] hover:bg-white text-[#111]'
