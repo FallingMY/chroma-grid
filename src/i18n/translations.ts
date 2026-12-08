@@ -81,6 +81,10 @@ export interface Translations {
     excludeMatch: string;
     includeMatch: string;
     removeImage: string;
+    confirmRemove: string;
+    moreActions: string;
+    exportCardCube: string;
+    resetCardGrading: string;
     layoutMasonry: string;
     layoutUniform: string;
     layoutJustified: string;
@@ -297,6 +301,8 @@ export interface Translations {
   toasts: {
     undone: string;
     redone: string;
+    undoAction: string;
+    cardReset: (name: string) => string;
     noValidImages: string;
     decodeFailed: string;
     importedPartial: (ok: number, failed: number) => string;
@@ -425,7 +431,11 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       excludeMatch: '点击排除匹配与批量导出',
       includeMatch: '重新纳入匹配与导出',
       removeImage: '移除图片',
-      layoutMasonry: '智能瀑布流（最短列零空隙）',
+      confirmRemove: '确认移除?',
+      moreActions: '更多操作',
+      exportCardCube: '导出此图 .cube 滤镜',
+      resetCardGrading: '重置此图微调',
+      layoutMasonry: '智能瀑布流（零空隙）',
       layoutUniform: '等宽对齐网格',
       layoutJustified: '等高自适应行（精确比例）',
       columns: '列数',
@@ -701,6 +711,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     toasts: {
       undone: '已撤销上一步操作',
       redone: '已重做操作',
+      undoAction: '撤销',
+      cardReset: (name) => `已重置 ${name} 的单图微调`,
       noValidImages: '未检测到有效图片文件（支持 PNG / JPG / WebP）',
       decodeFailed: '图片解码失败，请检查文件是否损坏',
       importedPartial: (ok, failed) => `已导入 ${ok} 张图片，${failed} 个文件跳过或无法读取`,
@@ -830,7 +842,11 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
       excludeMatch: 'Exclude from match & batch export',
       includeMatch: 'Re-include in match & export',
       removeImage: 'Remove image',
-      layoutMasonry: 'Smart Masonry (Zero-Gap Shortest Column)',
+      confirmRemove: 'Confirm?',
+      moreActions: 'More actions',
+      exportCardCube: 'Export .cube LUT',
+      resetCardGrading: 'Reset card adjustments',
+      layoutMasonry: 'Smart Masonry',
       layoutUniform: 'Uniform Grid',
       layoutJustified: 'Justified Rows (Exact Aspect)',
       columns: 'Cols',
@@ -1107,6 +1123,8 @@ export const TRANSLATIONS: Record<Locale, Translations> = {
     toasts: {
       undone: 'Undid last change',
       redone: 'Redid change',
+      undoAction: 'Undo',
+      cardReset: (name) => `Reset adjustments for ${name}`,
       noValidImages: 'No valid image files found (PNG / JPG / WebP supported)',
       decodeFailed: 'Failed to decode images — please check file integrity',
       importedPartial: (ok, failed) => `Imported ${ok} images (${failed} skipped or unreadable)`,

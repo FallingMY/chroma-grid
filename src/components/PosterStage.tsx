@@ -8,6 +8,9 @@ import {
   Maximize2,
   Trash2,
   Download,
+  FileCode2,
+  RotateCcw,
+  MoreHorizontal,
   Ban,
   Undo2,
   ChevronUp,
@@ -171,6 +174,64 @@ function buildJustifiedRows(
   return rows;
 }
 
+/**
+ * In-place two-step delete button:
+ * 1st click arms a 2.8s crimson confirmation pill (auto-resets on timeout/blur);
+ * 2nd click triggers undoable soft-delete.
+ */
+const InlineConfirmDeleteButton: React.FC<{
+  itemName: string;
+  compact?: boolean;
+  onConfirm: () => void;
+}> = ({ itemName, compact = false, onConfirm }) => {
+  const { t } = useI18n();
+  const [armed, setArmed] = useState(false);
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = setTimeout(() => setArmed(false), 2800);
+    return () => clearTimeout(timer);
+  }, [armed]);
+
+  return (
+    <motion.button
+      layout
+      type="button"
+      aria-label={armed ? `${t.stage.confirmRemove}: ${itemName}` : `${t.stage.removeImage}: ${itemName}`}
+      title={armed ? t.stage.confirmRemove : t.stage.removeImage}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (armed) {
+          setArmed(false);
+          onConfirm();
+        } else {
+          setArmed(true);
+        }
+      }}
+      onBlur={() => setArmed(false)}
+      transition={{ type: 'spring', stiffness: 520, damping: 36 }}
+      className={`inline-flex items-center justify-center gap-1 rounded-md backdrop-blur-md border transition-colors ${
+        compact ? 'min-h-[24px] px-1.5 py-0.5 text-[10px]' : 'min-h-[26px] px-1.5 py-1 text-[10px]'
+      } ${
+        armed
+          ? 'bg-red-500 text-white border-red-400 font-semibold shadow-lg px-2'
+          : compact
+            ? 'bg-white/[0.06] text-[#b8b8b8] border-transparent hover:bg-red-500/25 hover:text-red-300'
+            : 'bg-black/72 text-[#e0e0e0] border-white/15 hover:bg-red-500/85 hover:border-red-400 hover:text-white'
+      }`}
+    >
+      <Trash2 className="w-3 h-3 shrink-0" />
+      {armed && <span className="whitespace-nowrap">{t.stage.confirmRemove}</span>}
+    </motion.button>
+  );
+};
+
+interface CardMenuState {
+  imageId: string;
+  x: number;
+  y: number;
+}
+
 interface ImageCardProps {
   item: ImageItem;
   isSelected: boolean;
@@ -183,6 +244,7 @@ interface ImageCardProps {
   onDragStartCard: (id: string) => void;
   onDragEndCard: () => void;
   onDropOnCard: (targetId: string, sourceId: string | null) => void;
+  onOpenCardMenu: (imageId: string, x: number, y: number) => void;
 }
 
 const ImageCard: React.FC<ImageCardProps> = ({
@@ -197,6 +259,7 @@ const ImageCard: React.FC<ImageCardProps> = ({
   onDragStartCard,
   onDragEndCard,
   onDropOnCard,
+  onOpenCardMenu,
 }) => {
   const { t } = useI18n();
   const [holdOriginal, setHoldOriginal] = useState(false);
@@ -207,7 +270,6 @@ const ImageCard: React.FC<ImageCardProps> = ({
   const setReferenceImage = useProjectStore((s) => s.setReferenceImage);
   const toggleImageIncluded = useProjectStore((s) => s.toggleImageIncluded);
   const removeImage = useProjectStore((s) => s.removeImage);
-  const exportSingleImageById = useProjectStore((s) => s.exportSingleImageById);
 
   const isCardDragEvent = (e: React.DragEvent) =>
     isInternalDragActive() || e.dataTransfer.types.includes(CARD_DRAG_MIME);
@@ -259,6 +321,11 @@ const ImageCard: React.FC<ImageCardProps> = ({
       }}
       onClick={() => selectImage(item.id)}
       onDoubleClick={() => setFocusedImage(item.id)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        selectImage(item.id);
+        onOpenCardMenu(item.id, e.clientX, e.clientY);
+      }}
       onKeyDown={(e) => {
         if (e.target !== e.currentTarget) return;
         if (e.key === 'Enter') {
@@ -318,9 +385,25 @@ const ImageCard: React.FC<ImageCardProps> = ({
         )}
       </div>
 
-      {/* Accessible Action Bar — visible on hover, keyboard focus-within, OR selected */}
+      {/* Top-Right Isolated In-Place Two-Step Delete (Physically separated from bottom creative controls) */}
       <div
-        className={`absolute bottom-8 left-2 right-2 flex items-center justify-end gap-1 flex-wrap transition-opacity duration-150 ${
+        className={`absolute top-2 right-2 z-10 transition-opacity duration-150 ${
+          isSelected
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+        }`}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+      >
+        <InlineConfirmDeleteButton
+          itemName={item.name}
+          onConfirm={() => removeImage(item.id)}
+        />
+      </div>
+
+      {/* Compact Bottom Action Capsule — 4 core creative actions + overflow menu (never wraps awkwardly) */}
+      <div
+        className={`absolute bottom-8 right-2 flex items-center gap-1 p-1 rounded-lg bg-black/72 backdrop-blur-md border border-white/12 shadow-lg transition-opacity duration-150 ${
           isSelected
             ? 'opacity-100'
             : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
@@ -334,10 +417,10 @@ const ImageCard: React.FC<ImageCardProps> = ({
           aria-pressed={isReference}
           onClick={() => setReferenceImage(item.id)}
           title={t.stage.setAsRef}
-          className={`p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md backdrop-blur-md border transition-colors ${
+          className={`p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md transition-colors ${
             isReference
-              ? 'bg-[#e5a93c] text-[#111] border-[#e5a93c]'
-              : 'bg-black/72 text-[#e5e5e5] border-white/15 hover:bg-black/90 hover:text-white'
+              ? 'bg-[#e5a93c] text-[#111]'
+              : 'text-[#e5e5e5] hover:bg-white/15 hover:text-white'
           }`}
         >
           <Star className={`w-3.5 h-3.5 ${isReference ? 'fill-current' : ''}`} />
@@ -350,7 +433,7 @@ const ImageCard: React.FC<ImageCardProps> = ({
           onPointerUp={() => setHoldOriginal(false)}
           onPointerLeave={() => setHoldOriginal(false)}
           title={t.stage.holdCardOriginal}
-          className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-black/90 hover:text-white transition-colors"
+          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
         >
           <Eye className="w-3.5 h-3.5" />
         </button>
@@ -360,19 +443,9 @@ const ImageCard: React.FC<ImageCardProps> = ({
           aria-label={`${t.stage.focusCompare}: ${item.name}`}
           onClick={() => setFocusedImage(item.id)}
           title={t.stage.focusCompare}
-          className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-black/90 hover:text-white transition-colors"
+          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
         >
           <Maximize2 className="w-3.5 h-3.5" />
-        </button>
-
-        <button
-          type="button"
-          aria-label={`${t.stage.exportSingle}: ${item.name}`}
-          onClick={() => void exportSingleImageById(item.id)}
-          title={t.stage.exportSingle}
-          className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-black/90 hover:text-white transition-colors"
-        >
-          <Download className="w-3.5 h-3.5" />
         </button>
 
         <button
@@ -380,19 +453,25 @@ const ImageCard: React.FC<ImageCardProps> = ({
           aria-label={`${t.stage.excludeMatch}: ${item.name}`}
           onClick={() => toggleImageIncluded(item.id)}
           title={t.stage.excludeMatch}
-          className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 text-[#e5e5e5] border border-white/15 hover:bg-black/90 hover:text-white backdrop-blur-md transition-colors"
+          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#e5e5e5] hover:bg-white/15 hover:text-white transition-colors"
         >
           <Ban className="w-3.5 h-3.5" />
         </button>
 
+        <div className="w-px h-4 bg-white/15 mx-0.5" />
+
         <button
           type="button"
-          aria-label={`${t.stage.removeImage}: ${item.name}`}
-          onClick={() => removeImage(item.id)}
-          title={t.stage.removeImage}
-          className="p-1.5 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md bg-black/72 backdrop-blur-md border border-white/15 text-[#e5e5e5] hover:bg-red-500/85 hover:border-red-400 hover:text-white transition-colors"
+          aria-label={`${t.stage.moreActions}: ${item.name}`}
+          title={t.stage.moreActions}
+          onClick={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            selectImage(item.id);
+            onOpenCardMenu(item.id, rect.right, rect.top);
+          }}
+          className="p-1 min-w-[26px] min-h-[26px] flex items-center justify-center rounded-md text-[#d4d4d4] hover:bg-white/15 hover:text-white transition-colors"
         >
-          <Trash2 className="w-3.5 h-3.5" />
+          <MoreHorizontal className="w-3.5 h-3.5" />
         </button>
       </div>
 
@@ -420,11 +499,13 @@ export const PosterStage: React.FC = () => {
   const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
   const [gridContainerWidth, setGridContainerWidth] = useState(960);
   const [shelfOpen, setShelfOpen] = useState(false);
+  const [cardMenu, setCardMenu] = useState<CardMenuState | null>(null);
 
   const draggingCardIdRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const gridInnerRef = useRef<HTMLDivElement>(null);
   const shelfRef = useRef<HTMLDivElement>(null);
+  const cardMenuRef = useRef<HTMLDivElement>(null);
 
   const images = useProjectStore((s) => s.images);
   const selectedImageId = useProjectStore((s) => s.selectedImageId);
@@ -444,6 +525,41 @@ export const PosterStage: React.FC = () => {
   const setReferenceImage = useProjectStore((s) => s.setReferenceImage);
   const setFocusedImage = useProjectStore((s) => s.setFocusedImage);
   const selectImage = useProjectStore((s) => s.selectImage);
+  const removeImage = useProjectStore((s) => s.removeImage);
+  const exportSingleImageById = useProjectStore((s) => s.exportSingleImageById);
+  const exportCubeLutById = useProjectStore((s) => s.exportCubeLutById);
+  const resetImageAdjustments = useProjectStore((s) => s.resetImageAdjustments);
+
+  const openCardMenu = (imageId: string, clientX: number, clientY: number) => {
+    const MENU_W = 212;
+    const MENU_H = 264;
+    const x = Math.min(window.innerWidth - MENU_W - 12, Math.max(12, clientX));
+    const y = Math.min(window.innerHeight - MENU_H - 12, Math.max(54, clientY));
+    setCardMenu({ imageId, x, y });
+  };
+
+  useEffect(() => {
+    if (!cardMenu) return;
+    const close = (e: MouseEvent) => {
+      if (!cardMenuRef.current?.contains(e.target as Node)) {
+        setCardMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCardMenu(null);
+    };
+    const onScroll = () => setCardMenu(null);
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [cardMenu]);
+
+  const cardMenuTarget = cardMenu ? (images.find((i) => i.id === cardMenu.imageId) ?? null) : null;
 
   const activeImages = useMemo(() => images.filter((i) => i.includedInMatch), [images]);
   const excludedImages = useMemo(() => images.filter((i) => !i.includedInMatch), [images]);
@@ -723,6 +839,7 @@ export const PosterStage: React.FC = () => {
                         onDragStartCard={handleDragStartCard}
                         onDragEndCard={handleDragEndCard}
                         onDropOnCard={handleDropOnCard}
+                        onOpenCardMenu={openCardMenu}
                       />
                     ))}
                   </div>
@@ -751,6 +868,7 @@ export const PosterStage: React.FC = () => {
                     onDragStartCard={handleDragStartCard}
                     onDragEndCard={handleDragEndCard}
                     onDropOnCard={handleDropOnCard}
+                    onOpenCardMenu={openCardMenu}
                   />
                 ))}
               </div>
@@ -778,6 +896,7 @@ export const PosterStage: React.FC = () => {
                         onDragStartCard={handleDragStartCard}
                         onDragEndCard={handleDragEndCard}
                         onDropOnCard={handleDropOnCard}
+                        onOpenCardMenu={openCardMenu}
                       />
                     ))}
                   </div>
@@ -994,6 +1113,11 @@ export const PosterStage: React.FC = () => {
                               >
                                 <Undo2 className="w-3 h-3" />
                               </button>
+                              <InlineConfirmDeleteButton
+                                itemName={item.name}
+                                compact
+                                onConfirm={() => removeImage(item.id)}
+                              />
                             </div>
                           </div>
                         );
@@ -1085,6 +1209,118 @@ export const PosterStage: React.FC = () => {
           )}
         </div>
       )}
+
+      {/* Floating Card Context Menu (Right-click or ⋯ button) */}
+      <AnimatePresence>
+        {cardMenu && cardMenuTarget && (
+          <motion.div
+            ref={cardMenuRef}
+            role="menu"
+            initial={{ opacity: 0, scale: 0.96, y: -4 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: -4 }}
+            transition={{ duration: 0.12 }}
+            style={{ left: cardMenu.x, top: cardMenu.y }}
+            className="fixed z-50 w-[212px] p-1.5 rounded-xl bg-[#171717]/98 backdrop-blur-xl border border-white/[0.13] shadow-[0_18px_50px_rgba(0,0,0,0.75)] select-none text-[11px] text-[#e5e5e5]"
+          >
+            <div className="px-2 py-1 mb-1 text-[10px] font-medium text-[#8e8e8e] truncate border-b border-white/[0.07]">
+              {cardMenuTarget.name}
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setReferenceImage(cardMenuTarget.id);
+                setCardMenu(null);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
+            >
+              <Star className="w-3.5 h-3.5 text-[#e5a93c]" />
+              <span>{t.stage.setAsRef}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setFocusedImage(cardMenuTarget.id);
+                setCardMenu(null);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
+            >
+              <Maximize2 className="w-3.5 h-3.5 text-[#bdbdbd]" />
+              <span>{t.stage.focusCompare}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                toggleImageIncluded(cardMenuTarget.id);
+                setCardMenu(null);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
+            >
+              <Ban className="w-3.5 h-3.5 text-[#bdbdbd]" />
+              <span>
+                {cardMenuTarget.includedInMatch ? t.stage.excludeMatch : t.stage.restoreToStage}
+              </span>
+            </button>
+
+            <div className="my-1 border-t border-white/[0.07]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setCardMenu(null);
+                void exportSingleImageById(cardMenuTarget.id);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
+            >
+              <Download className="w-3.5 h-3.5 text-[#bdbdbd]" />
+              <span>{t.stage.exportSingle}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setCardMenu(null);
+                void exportCubeLutById(cardMenuTarget.id);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
+            >
+              <FileCode2 className="w-3.5 h-3.5 text-[#bdbdbd]" />
+              <span>{t.stage.exportCardCube}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                resetImageAdjustments(cardMenuTarget.id);
+                setCardMenu(null);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-white/[0.08] text-left transition-colors"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#bdbdbd]" />
+              <span>{t.stage.resetCardGrading}</span>
+            </button>
+
+            <div className="my-1 border-t border-white/[0.07]" />
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                removeImage(cardMenuTarget.id);
+                setCardMenu(null);
+              }}
+              className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-red-400 hover:bg-red-500/15 hover:text-red-300 text-left transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t.stage.removeImage}</span>
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </main>
   );
 };

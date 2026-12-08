@@ -50,6 +50,7 @@ export const App: React.FC = () => {
   const importProgress = useProjectStore((s) => s.importProgress);
   const lastExportOptions = useProjectStore((s) => s.lastExportOptions);
   const toast = useProjectStore((s) => s.toast);
+  const dismissToast = useProjectStore((s) => s.dismissToast);
   const runBatchExport = useProjectStore((s) => s.runBatchExport);
   const clearAllImages = useProjectStore((s) => s.clearAllImages);
   const disposeAllResources = useProjectStore((s) => s.disposeAllResources);
@@ -232,6 +233,23 @@ export const App: React.FC = () => {
         }
       }
 
+      // Delete / Backspace removes selected active image (undoable soft-delete)
+      if (
+        !state.focusedImageId &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        state.selectedImageId
+      ) {
+        const target = state.images.find((i) => i.id === state.selectedImageId);
+        if (target) {
+          e.preventDefault();
+          state.removeImage(target.id);
+          return;
+        }
+      }
+
       // Arrow key selection navigation when not in Focus modal
       if (
         !state.focusedImageId &&
@@ -340,7 +358,12 @@ export const App: React.FC = () => {
         onRestartTour={() => void handleRestartTourFromHelp()}
       />
 
-      <FloatingStatus progress={exportProgress} importProgress={importProgress} toast={toast} />
+      <FloatingStatus
+        progress={exportProgress}
+        importProgress={importProgress}
+        toast={toast}
+        onDismissToast={dismissToast}
+      />
     </div>
   );
 };

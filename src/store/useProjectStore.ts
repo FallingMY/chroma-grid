@@ -43,6 +43,8 @@ import type {
 } from '@/types/project';
 
 interface HistorySnapshot {
+  imageOrder: string[];
+  selectedImageId: string | null;
   referenceMode: ReferenceMode;
   referenceImageId: string | null;
   matchMode: MatchMode;
@@ -60,10 +62,16 @@ interface HistorySnapshot {
   >;
 }
 
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
+
 export interface ToastItem {
   id: number;
   message: string;
   tone?: 'info' | 'success' | 'error';
+  action?: ToastAction;
 }
 
 interface ProjectStore {
@@ -156,16 +164,92 @@ interface ProjectStore {
   exportPresetJson: () => Promise<void>;
   importPresetJson: (file: File) => Promise<void>;
   exportSelectedCubeLut: () => Promise<void>;
+  exportCubeLutById: (id: string) => Promise<void>;
+  resetImageAdjustments: (id: string) => void;
   exportSingleImageById: (id: string) => Promise<void>;
   runBatchExport: (options: ExportOptions) => Promise<void>;
-  showToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
+  showToast: (
+    message: string,
+    tone?: 'info' | 'success' | 'error',
+    action?: ToastAction
+  ) => void;
+  dismissToast: () => void;
 }
 
 const MAX_HISTORY = 50;
+const MAX_SOFT_DELETED_ITEMS = 10;
+const MAX_SOFT_DELETED_BYTES = 120 * 1024 * 1024; // 120 MB cap for undoable deleted images
+
+interface SoftDeletedEntry {
+  item: ImageItem;
+  bytes: number;
+  deletedAt: number;
+}
+
+const softDeletedPool = new Map<string, SoftDeletedEntry>();
 const stage1Timers = new Map<string, ReturnType<typeof setTimeout>>();
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 let rafBatchAllPending = false;
 let globalLutInitialized = false;
+
+function estimateImageItemBytes(item: ImageItem): number {
+  const fileBytes = item.file?.size ?? 0;
+  const proxyBytes = item.proxyPixels?.byteLength ?? 0;
+  return fileBytes + proxyBytes;
+}
+
+function disposeImageItemMemory(item: ImageItem): void {
+  try {
+    item.proxyBitmap.close();
+  } catch {
+    // ignore already closed
+  }
+}
+
+function flushSoftDeletedPool(): void {
+  for (const entry of softDeletedPool.values()) {
+    disposeImageItemMemory(entry.item);
+  }
+  softDeletedPool.clear();
+}
+
+function pruneSoftDeletedPool(past: HistorySnapshot[], future: HistorySnapshot[]): void {
+  const referenced = new Set<string>();
+  for (const snap of past) {
+    for (const id of snap.imageOrder) referenced.add(id);
+  }
+  for (const snap of future) {
+    for (const id of snap.imageOrder) referenced.add(id);
+  }
+
+  for (const [id, entry] of softDeletedPool.entries()) {
+    if (!referenced.has(id)) {
+      disposeImageItemMemory(entry.item);
+      softDeletedPool.delete(id);
+    }
+  }
+
+  let totalBytes = 0;
+  for (const entry of softDeletedPool.values()) {
+    totalBytes += entry.bytes;
+  }
+
+  if (softDeletedPool.size <= MAX_SOFT_DELETED_ITEMS && totalBytes <= MAX_SOFT_DELETED_BYTES) {
+    return;
+  }
+
+  const ordered = Array.from(softDeletedPool.entries()).sort(
+    (a, b) => a[1].deletedAt - b[1].deletedAt
+  );
+  for (const [id, entry] of ordered) {
+    if (softDeletedPool.size <= MAX_SOFT_DELETED_ITEMS && totalBytes <= MAX_SOFT_DELETED_BYTES) {
+      break;
+    }
+    disposeImageItemMemory(entry.item);
+    softDeletedPool.delete(id);
+    totalBytes -= entry.bytes;
+  }
+}
 
 function uid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -191,6 +275,8 @@ function cloneSnapshot(s: ProjectStore): HistorySnapshot {
     };
   }
   return {
+    imageOrder: s.images.map((i) => i.id),
+    selectedImageId: s.selectedImageId,
     referenceMode: s.referenceMode,
     referenceImageId: s.referenceImageId,
     matchMode: s.matchMode,
@@ -413,21 +499,33 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     return resolveMappingsForItem(item, getRefPaletteFromState(state));
   },
 
-  showToast: (message, tone = 'success') => {
+  showToast: (message, tone = 'success', action) => {
     if (toastTimer) clearTimeout(toastTimer);
     const id = Date.now();
-    set({ toast: { id, message, tone } });
-    toastTimer = setTimeout(() => {
-      set((s) => (s.toast?.id === id ? { toast: null } : {}));
-    }, 3400);
+    set({ toast: { id, message, tone, action } });
+    toastTimer = setTimeout(
+      () => {
+        set((s) => (s.toast?.id === id ? { toast: null } : {}));
+      },
+      action ? 5400 : 3400
+    );
+  },
+
+  dismissToast: () => {
+    if (toastTimer) clearTimeout(toastTimer);
+    set({ toast: null });
   },
 
   commitHistory: () => {
     const snap = cloneSnapshot(get());
-    set((s) => ({
-      past: [...s.past.slice(-(MAX_HISTORY - 1)), snap],
-      future: [],
-    }));
+    set((s) => {
+      const nextPast = [...s.past.slice(-(MAX_HISTORY - 1)), snap];
+      pruneSoftDeletedPool(nextPast, []);
+      return {
+        past: nextPast,
+        future: [],
+      };
+    });
   },
 
   undo: () => {
@@ -435,32 +533,77 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (state.past.length === 0) return;
     const prev = state.past[state.past.length - 1];
     const currentSnap = cloneSnapshot(state);
-    const nextImages = state.images.map((img) => {
-      const saved = prev.perImage[img.id];
-      if (!saved) return img;
-      const stage1Changed = JSON.stringify(saved.stage1) !== JSON.stringify(img.stage1);
-      return {
-        ...img,
+    const renderer = getChromaRenderer();
+
+    const currentById = new Map(state.images.map((img) => [img.id, img]));
+    const restoredIds = new Set<string>();
+    const nextImages: ImageItem[] = [];
+
+    for (const id of prev.imageOrder) {
+      let base = currentById.get(id);
+      if (!base) {
+        const pooled = softDeletedPool.get(id);
+        if (pooled) {
+          base = pooled.item;
+          softDeletedPool.delete(id);
+          renderer.setImageSource(id, base.proxyBitmap);
+        }
+      }
+      if (!base) continue;
+      restoredIds.add(id);
+      const saved = prev.perImage[id];
+      if (!saved) {
+        nextImages.push(base);
+        continue;
+      }
+      const stage1Changed = JSON.stringify(saved.stage1) !== JSON.stringify(base.stage1);
+      nextImages.push({
+        ...base,
         includedInMatch: saved.includedInMatch,
         stage1: { ...saved.stage1 },
         matchStrengthOverride: saved.matchStrengthOverride,
         paletteOverrides: saved.paletteOverrides,
         analysis: stage1Changed
-          ? analyzeImageProxy(img.proxyPixels, saved.stage1, prev.paletteConfig.kCount)
-          : img.analysis,
-        revision: img.revision + 1,
-      };
-    });
+          ? analyzeImageProxy(base.proxyPixels, saved.stage1, prev.paletteConfig.kCount)
+          : base.analysis,
+        revision: base.revision + 1,
+      });
+    }
+
+    // Any image currently present that didn't exist in `prev` goes to softDeletedPool for Redo
+    for (const img of state.images) {
+      if (!restoredIds.has(img.id)) {
+        renderer.removeImage(img.id);
+        softDeletedPool.set(img.id, {
+          item: img,
+          bytes: estimateImageItemBytes(img),
+          deletedAt: Date.now(),
+        });
+      }
+    }
+
+    const nextPast = state.past.slice(0, -1);
+    const nextFuture = [currentSnap, ...state.future.slice(0, MAX_HISTORY - 1)];
+    pruneSoftDeletedPool(nextPast, nextFuture);
+
+    const nextRefId = nextImages.some((i) => i.id === prev.referenceImageId)
+      ? prev.referenceImageId
+      : (nextImages[0]?.id ?? null);
+    const nextSelId = nextImages.some((i) => i.id === prev.selectedImageId)
+      ? prev.selectedImageId
+      : (nextImages.find((i) => i.includedInMatch)?.id ?? nextImages[0]?.id ?? null);
+
     set({
       images: nextImages,
       referenceMode: prev.referenceMode,
-      referenceImageId: prev.referenceImageId,
+      referenceImageId: nextRefId,
+      selectedImageId: nextSelId,
       matchMode: prev.matchMode,
       tonalParams: { ...prev.tonalParams },
       paletteConfig: { ...prev.paletteConfig },
       globalGrade: { ...prev.globalGrade },
-      past: state.past.slice(0, -1),
-      future: [currentSnap, ...state.future.slice(0, MAX_HISTORY - 1)],
+      past: nextPast,
+      future: nextFuture,
     });
     ensureGlobalLutSynced(prev.globalGrade);
     rebakeAllImageLutsImmediate(get, set);
@@ -472,32 +615,76 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     if (state.future.length === 0) return;
     const next = state.future[0];
     const currentSnap = cloneSnapshot(state);
-    const nextImages = state.images.map((img) => {
-      const saved = next.perImage[img.id];
-      if (!saved) return img;
-      const stage1Changed = JSON.stringify(saved.stage1) !== JSON.stringify(img.stage1);
-      return {
-        ...img,
+    const renderer = getChromaRenderer();
+
+    const currentById = new Map(state.images.map((img) => [img.id, img]));
+    const restoredIds = new Set<string>();
+    const nextImages: ImageItem[] = [];
+
+    for (const id of next.imageOrder) {
+      let base = currentById.get(id);
+      if (!base) {
+        const pooled = softDeletedPool.get(id);
+        if (pooled) {
+          base = pooled.item;
+          softDeletedPool.delete(id);
+          renderer.setImageSource(id, base.proxyBitmap);
+        }
+      }
+      if (!base) continue;
+      restoredIds.add(id);
+      const saved = next.perImage[id];
+      if (!saved) {
+        nextImages.push(base);
+        continue;
+      }
+      const stage1Changed = JSON.stringify(saved.stage1) !== JSON.stringify(base.stage1);
+      nextImages.push({
+        ...base,
         includedInMatch: saved.includedInMatch,
         stage1: { ...saved.stage1 },
         matchStrengthOverride: saved.matchStrengthOverride,
         paletteOverrides: saved.paletteOverrides,
         analysis: stage1Changed
-          ? analyzeImageProxy(img.proxyPixels, saved.stage1, next.paletteConfig.kCount)
-          : img.analysis,
-        revision: img.revision + 1,
-      };
-    });
+          ? analyzeImageProxy(base.proxyPixels, saved.stage1, next.paletteConfig.kCount)
+          : base.analysis,
+        revision: base.revision + 1,
+      });
+    }
+
+    for (const img of state.images) {
+      if (!restoredIds.has(img.id)) {
+        renderer.removeImage(img.id);
+        softDeletedPool.set(img.id, {
+          item: img,
+          bytes: estimateImageItemBytes(img),
+          deletedAt: Date.now(),
+        });
+      }
+    }
+
+    const nextPast = [...state.past.slice(-(MAX_HISTORY - 1)), currentSnap];
+    const nextFuture = state.future.slice(1);
+    pruneSoftDeletedPool(nextPast, nextFuture);
+
+    const nextRefId = nextImages.some((i) => i.id === next.referenceImageId)
+      ? next.referenceImageId
+      : (nextImages[0]?.id ?? null);
+    const nextSelId = nextImages.some((i) => i.id === next.selectedImageId)
+      ? next.selectedImageId
+      : (nextImages.find((i) => i.includedInMatch)?.id ?? nextImages[0]?.id ?? null);
+
     set({
       images: nextImages,
       referenceMode: next.referenceMode,
-      referenceImageId: next.referenceImageId,
+      referenceImageId: nextRefId,
+      selectedImageId: nextSelId,
       matchMode: next.matchMode,
       tonalParams: { ...next.tonalParams },
       paletteConfig: { ...next.paletteConfig },
       globalGrade: { ...next.globalGrade },
-      past: [...state.past.slice(-(MAX_HISTORY - 1)), currentSnap],
-      future: state.future.slice(1),
+      past: nextPast,
+      future: nextFuture,
     });
     ensureGlobalLutSynced(next.globalGrade);
     rebakeAllImageLutsImmediate(get, set);
@@ -692,6 +879,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const target = state.images.find((i) => i.id === id);
     if (!target) return;
 
+    // Push full snapshot BEFORE removal so Ctrl/Cmd+Z or Toast Undo restores exact order & grading
+    get().commitHistory();
+
     const timer = stage1Timers.get(id);
     if (timer) {
       clearTimeout(timer);
@@ -699,17 +889,24 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
 
     getChromaRenderer().removeImage(id);
-    try {
-      target.proxyBitmap.close();
-    } catch {
-      // ignore already closed
-    }
+
+    // Park in memory-capped soft-deleted pool instead of immediately destroying proxyBitmap
+    softDeletedPool.set(id, {
+      item: target,
+      bytes: estimateImageItemBytes(target),
+      deletedAt: Date.now(),
+    });
+    pruneSoftDeletedPool(get().past, get().future);
 
     const remaining = state.images.filter((i) => i.id !== id);
     const nextRefId =
-      state.referenceImageId === id ? (remaining[0]?.id ?? null) : state.referenceImageId;
+      state.referenceImageId === id
+        ? (remaining.find((i) => i.includedInMatch)?.id ?? remaining[0]?.id ?? null)
+        : state.referenceImageId;
     const nextSelId =
-      state.selectedImageId === id ? (remaining[0]?.id ?? null) : state.selectedImageId;
+      state.selectedImageId === id
+        ? (remaining.find((i) => i.includedInMatch)?.id ?? remaining[0]?.id ?? null)
+        : state.selectedImageId;
     const nextFocusId = state.focusedImageId === id ? null : state.focusedImageId;
 
     set({
@@ -719,7 +916,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       focusedImageId: nextFocusId,
     });
     rebakeAllImageLutsImmediate(get, set);
-    get().showToast(getTranslations().toasts.removed(target.name), 'info');
+    const t = getTranslations().toasts;
+    get().showToast(t.removed(target.name), 'info', {
+      label: t.undoAction,
+      onClick: () => get().undo(),
+    });
   },
 
   clearAllImages: () => {
@@ -728,13 +929,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const renderer = getChromaRenderer();
     for (const t of stage1Timers.values()) clearTimeout(t);
     stage1Timers.clear();
+    flushSoftDeletedPool();
     for (const img of state.images) {
       renderer.removeImage(img.id);
-      try {
-        img.proxyBitmap.close();
-      } catch {
-        // ignore
-      }
+      disposeImageItemMemory(img);
     }
     set({
       images: [],
@@ -756,13 +954,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const renderer = getChromaRenderer();
     for (const timer of stage1Timers.values()) clearTimeout(timer);
     stage1Timers.clear();
+    flushSoftDeletedPool();
     for (const img of state.images) {
       renderer.removeImage(img.id);
-      try {
-        img.proxyBitmap.close();
-      } catch {
-        // ignore
-      }
+      disposeImageItemMemory(img);
     }
   },
 
@@ -1158,11 +1353,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     }
   },
 
-  exportSelectedCubeLut: async () => {
+  exportCubeLutById: async (id) => {
     const state = get();
     const t = getTranslations().toasts;
-    const target =
-      state.images.find((i) => i.id === state.selectedImageId) ?? state.images[0];
+    const target = state.images.find((i) => i.id === id);
     if (!target) {
       state.showToast(t.selectImageFirst, 'error');
       return;
@@ -1174,6 +1368,46 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const cubeContent = serializeCubeLut(fullLut, `ChromaGrid - ${baseName}`);
     await getHostBridge().saveText(cubeName, cubeContent);
     state.showToast(t.cubeExported(cubeName), 'success');
+  },
+
+  exportSelectedCubeLut: async () => {
+    const state = get();
+    const target =
+      state.images.find((i) => i.id === state.selectedImageId) ?? state.images[0];
+    if (!target) {
+      state.showToast(getTranslations().toasts.selectImageFirst, 'error');
+      return;
+    }
+    await state.exportCubeLutById(target.id);
+  },
+
+  resetImageAdjustments: (id) => {
+    const state = get();
+    const target = state.images.find((i) => i.id === id);
+    if (!target) return;
+    get().commitHistory();
+    const freshStage1 = createDefaultStage1();
+    const freshAnalysis = analyzeImageProxy(
+      target.proxyPixels,
+      freshStage1,
+      state.paletteConfig.kCount
+    );
+    set((s) => ({
+      images: s.images.map((img) =>
+        img.id === id
+          ? {
+              ...img,
+              stage1: freshStage1,
+              matchStrengthOverride: null,
+              paletteOverrides: null,
+              analysis: freshAnalysis,
+              revision: img.revision + 1,
+            }
+          : img
+      ),
+    }));
+    rebakeAllImageLutsImmediate(get, set);
+    get().showToast(getTranslations().toasts.cardReset(target.name), 'info');
   },
 
   exportSingleImageById: async (id) => {

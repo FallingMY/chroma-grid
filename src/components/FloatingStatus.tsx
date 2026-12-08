@@ -2,18 +2,21 @@ import React from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { CheckCircle2, AlertCircle, Info, Loader2 } from 'lucide-react';
 import { useI18n } from '@/i18n/useI18n';
+import type { ToastItem } from '@/store/useProjectStore';
 import type { ExportProgress, ImportProgress } from '@/types/project';
 
 interface FloatingStatusProps {
   progress: ExportProgress;
   importProgress?: ImportProgress;
-  toast: { id: number; message: string; tone?: 'info' | 'success' | 'error' } | null;
+  toast: ToastItem | null;
+  onDismissToast?: () => void;
 }
 
 export const FloatingStatus: React.FC<FloatingStatusProps> = ({
   progress,
   importProgress,
   toast,
+  onDismissToast,
 }) => {
   const { t } = useI18n();
   const activeBar = progress.active
@@ -94,6 +97,19 @@ export const FloatingStatus: React.FC<FloatingStatusProps> = ({
               <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
             )}
             <span>{toast.message}</span>
+            {toast.action && (
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = toast.action?.onClick;
+                  onDismissToast?.();
+                  fn?.();
+                }}
+                className="ml-1 px-2.5 py-0.5 min-h-[24px] rounded-full bg-[#efefef] hover:bg-white text-[#111] text-[11px] font-semibold transition-colors shrink-0"
+              >
+                {toast.action.label}
+              </button>
+            )}
           </motion.div>
         )}
       </AnimatePresence>
